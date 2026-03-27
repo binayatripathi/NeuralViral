@@ -1,0 +1,15 @@
+packages:
+  "framer-motion": "For page transitions and interactive animated elements"
+  "recharts": "Data visualization for neural activity and swarm analytics"
+  "react-dropzone": "Drag and drop file uploads for content simulation"
+  "clsx": "Utility for constructing className strings conditionally"
+  "tailwind-merge": "Utility for merging tailwind classes without style conflicts"
+
+images:
+  - path: "artifacts/neural-virality/public/images/neural-bg.png"
+    description: "Dark, sleek background of glowing abstract neural network nodes and synapses in deep indigo and neon cyan. Highly professional data aesthetic."
+    aspect_ratio: "16:9"
+
+notes:
+  - using direct imports from @workspace/api-client-react for all API operations
+  - relying on @workspace/replit-auth-web for user session management

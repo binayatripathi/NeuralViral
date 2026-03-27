@@ -1,0 +1,226 @@
+import * as oidc from "openid-client";
+import { Router, type Request, type Response } from "express";
+import { db, usersTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
+import type { AuthUser } from "@workspace/api-zod";
+import {
+  SESSION_COOKIE,
+  SESSION_TTL,
+  clearSession,
+  createSession,
+  deleteSession,
+  getOidcConfig,
+  getSessionId,
+} from "../lib/auth";
+
+export const authRouter = Router();
+
+const pendingStates = new Map<
+  string,
+  { verifier: string; nonce: string | undefined; returnTo: string }
+>();
+
+authRouter.get("/login", async (req: Request, res: Response) => {
+  try {
+    const returnTo = (req.query.returnTo as string) || "/";
+    const config = await getOidcConfig();
+    const codeVerifier = oidc.randomPKCECodeVerifier();
+    const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
+    const nonce = oidc.randomNonce();
+    const state = oidc.randomState();
+
+    pendingStates.set(state, {
+      verifier: codeVerifier,
+      nonce,
+      returnTo,
+    });
+
+    setTimeout(() => pendingStates.delete(state), 5 * 60 * 1000);
+
+    const protocol = req.headers["x-forwarded-proto"] || "https";
+    const host = req.headers.host;
+    const redirectUri = `${protocol}://${host}/api/auth/callback`;
+
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: process.env.REPL_ID!,
+      redirect_uri: redirectUri,
+      scope: "openid profile email",
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+      nonce,
+      state,
+    });
+
+    const authUrl = `${config.serverMetadata().authorization_endpoint}?${params}`;
+    res.redirect(authUrl);
+  } catch (err) {
+    console.error("Login error:", err);
+    res.status(500).json({ error: "Auth init failed" });
+  }
+});
+
+authRouter.get("/callback", async (req: Request, res: Response) => {
+  try {
+    const state = req.query.state as string;
+    const pending = pendingStates.get(state);
+    if (!pending) {
+      res.status(400).json({ error: "Invalid state" });
+      return;
+    }
+    pendingStates.delete(state);
+
+    const config = await getOidcConfig();
+    const protocol = req.headers["x-forwarded-proto"] || "https";
+    const host = req.headers.host;
+    const redirectUri = `${protocol}://${host}/api/auth/callback`;
+    const currentUrl = new URL(req.originalUrl, `${protocol}://${host}`);
+
+    const tokens = await oidc.authorizationCodeGrant(config, currentUrl, {
+      pkceCodeVerifier: pending.verifier,
+      expectedNonce: pending.nonce,
+      expectedState: state,
+      redirectUri,
+    });
+
+    const claims = tokens.claims();
+    if (!claims?.sub) {
+      res.status(400).json({ error: "No subject in token" });
+      return;
+    }
+
+    const user: AuthUser = {
+      id: claims.sub,
+      email: (claims.email as string) ?? null,
+      firstName: (claims.given_name as string) ?? null,
+      lastName: (claims.family_name as string) ?? null,
+      profileImageUrl: (claims.picture as string) ?? null,
+    };
+
+    await db
+      .insert(usersTable)
+      .values({
+        id: user.id,
+        email: user.email ?? undefined,
+        firstName: user.firstName ?? undefined,
+        lastName: user.lastName ?? undefined,
+        profileImageUrl: user.profileImageUrl ?? undefined,
+      })
+      .onConflictDoUpdate({
+        target: usersTable.id,
+        set: {
+          email: user.email ?? undefined,
+          firstName: user.firstName ?? undefined,
+          lastName: user.lastName ?? undefined,
+          profileImageUrl: user.profileImageUrl ?? undefined,
+          updatedAt: new Date(),
+        },
+      });
+
+    const sid = await createSession({
+      user,
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+      expires_at: tokens.expiresIn()
+        ? Math.floor(Date.now() / 1000) + tokens.expiresIn()!
+        : undefined,
+    });
+
+    res.cookie(SESSION_COOKIE, sid, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: SESSION_TTL,
+      path: "/",
+    });
+
+    res.redirect(pending.returnTo || "/");
+  } catch (err) {
+    console.error("Callback error:", err);
+    res.status(500).json({ error: "Auth callback failed" });
+  }
+});
+
+authRouter.get("/logout", async (req: Request, res: Response) => {
+  const sid = getSessionId(req);
+  if (sid) await deleteSession(sid);
+  await clearSession(res, undefined);
+  res.redirect("/");
+});
+
+authRouter.get("/user", (req: Request, res: Response) => {
+  res.json({ user: req.user ?? null });
+});
+
+// Mobile: exchange authorization code for session token
+authRouter.post(
+  "/mobile-auth/token-exchange",
+  async (req: Request, res: Response) => {
+    try {
+      const { code, code_verifier, redirect_uri, state, nonce } = req.body;
+
+      const config = await getOidcConfig();
+      const currentUrl = new URL(
+        `?code=${code}&state=${state}`,
+        "https://placeholder.invalid",
+      );
+
+      const tokens = await oidc.authorizationCodeGrant(config, currentUrl, {
+        pkceCodeVerifier: code_verifier,
+        expectedNonce: nonce,
+        expectedState: state,
+        redirectUri: redirect_uri,
+      });
+
+      const claims = tokens.claims();
+      if (!claims?.sub) {
+        res.status(400).json({ error: "No subject in token" });
+        return;
+      }
+
+      const user: AuthUser = {
+        id: claims.sub,
+        email: (claims.email as string) ?? null,
+        firstName: (claims.given_name as string) ?? null,
+        lastName: (claims.family_name as string) ?? null,
+        profileImageUrl: (claims.picture as string) ?? null,
+      };
+
+      await db
+        .insert(usersTable)
+        .values({
+          id: user.id,
+          email: user.email ?? undefined,
+          firstName: user.firstName ?? undefined,
+        })
+        .onConflictDoUpdate({
+          target: usersTable.id,
+          set: {
+            email: user.email ?? undefined,
+            firstName: user.firstName ?? undefined,
+            updatedAt: new Date(),
+          },
+        });
+
+      const sid = await createSession({
+        user,
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: tokens.expiresIn()
+          ? Math.floor(Date.now() / 1000) + tokens.expiresIn()!
+          : undefined,
+      });
+
+      res.json({ token: sid });
+    } catch (err) {
+      console.error("Mobile auth error:", err);
+      res.status(400).json({ error: "Token exchange failed" });
+    }
+  },
+);
+
+authRouter.post("/mobile-auth/logout", async (req: Request, res: Response) => {
+  const sid = getSessionId(req);
+  if (sid) await deleteSession(sid);
+  res.json({ success: true });
+});

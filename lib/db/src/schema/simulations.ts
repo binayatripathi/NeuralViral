@@ -1,0 +1,34 @@
+import { sql } from "drizzle-orm";
+import { jsonb, pgTable, text, timestamp, varchar, integer } from "drizzle-orm/pg-core";
+
+export const uploadsTable = pgTable("uploads", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id"),
+  contentType: varchar("content_type").notNull(), // video | image | url
+  filename: text("filename"),
+  filePath: text("file_path"),
+  url: text("url"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const simulationsTable = pgTable("simulations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id"),
+  uploadId: varchar("upload_id").notNull(),
+  status: varchar("status").notNull().default("pending"),
+  // Status values: pending | running_tribe | running_mirofish | running_autoresearch | completed | failed
+  progress: integer("progress").default(0),
+  currentStep: text("current_step"),
+  errorMessage: text("error_message"),
+  isDemo: varchar("is_demo").default("false"),
+  // Results stored as JSONB
+  result: jsonb("result"),
+  shareToken: varchar("share_token").default(sql`gen_random_uuid()`),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export type Upload = typeof uploadsTable.$inferSelect;
+export type InsertUpload = typeof uploadsTable.$inferInsert;
+export type Simulation = typeof simulationsTable.$inferSelect;
+export type InsertSimulation = typeof simulationsTable.$inferInsert;

@@ -1,0 +1,14 @@
+# Modal Labs GPU services for NeuralVirality
+# Deploy with: modal deploy modal-services/tribe_v2_service.py
+#              modal deploy modal-services/mirofish_service.py
+#              modal deploy modal-services/autoresearch_service.py
+
+modal>=0.64.0
+torch>=2.1.0
+transformers>=4.45.0
+huggingface_hub>=0.25.0
+numpy>=1.26.0
+Pillow>=10.0.0
+requests>=2.31.0
+fastapi>=0.115.0
+pydantic>=2.0.0

@@ -1,96 +1,132 @@
-# Workspace
+# NeuralVirality
 
-## Overview
+**AI-powered viral potential predictor for ads and social content.**
 
-pnpm workspace monorepo using TypeScript. Each package manages its own dependencies.
+Upload a video, image, or URL and get a Neural Virality Score (0–100) from three real AI models running in sequence:
+1. **TRIBE v2** — Meta FAIR's 980M-param multimodal brain encoding model (facebookresearch/tribev2 + facebook/tribev2 HuggingFace)
+2. **MiroFish-Offline** — nikmcfly/MiroFish-Offline multi-agent social simulation (Flask+Neo4j architecture, LLM-driven)
+3. **AutoResearch** — karpathy/autoresearch autonomous GPU optimization loop for content variant generation
 
-## Stack
+## Monorepo Structure
 
-- **Monorepo tool**: pnpm workspaces
-- **Node.js version**: 24
-- **Package manager**: pnpm
-- **TypeScript version**: 5.9
-- **API framework**: Express 5
-- **Database**: PostgreSQL + Drizzle ORM
-- **Validation**: Zod (`zod/v4`), `drizzle-zod`
-- **API codegen**: Orval (from OpenAPI spec)
-- **Build**: esbuild (CJS bundle)
+```
+artifacts/
+  api-server/         — Express API server (TypeScript, port 8080)
+  neural-virality/    — React + Vite frontend (port 22908, previewPath /)
+  mockup-sandbox/     — Design canvas preview server
 
-## Structure
+lib/
+  api-spec/           — OpenAPI 3.1 spec + orval codegen config
+  api-client-react/   — Generated React Query hooks (do NOT edit directly)
+  api-zod/            — Generated Zod schemas (do NOT edit directly)
+  db/                 — Drizzle ORM + PostgreSQL schema
+  replit-auth-web/    — Shared useAuth hook for frontend
 
-```text
-artifacts-monorepo/
-├── artifacts/              # Deployable applications
-│   └── api-server/         # Express API server
-├── lib/                    # Shared libraries
-│   ├── api-spec/           # OpenAPI spec + Orval codegen config
-│   ├── api-client-react/   # Generated React Query hooks
-│   ├── api-zod/            # Generated Zod schemas from OpenAPI
-│   └── db/                 # Drizzle ORM schema + DB connection
-├── scripts/                # Utility scripts (single workspace package)
-│   └── src/                # Individual .ts scripts, run via `pnpm --filter @workspace/scripts run <script>`
-├── pnpm-workspace.yaml     # pnpm workspace (artifacts/*, lib/*, lib/integrations/*, scripts)
-├── tsconfig.base.json      # Shared TS options (composite, bundler resolution, es2022)
-├── tsconfig.json           # Root TS project references
-└── package.json            # Root package with hoisted devDeps
+modal-services/       — Python Modal Labs GPU services (deploy separately)
+  tribe_v2_service.py
+  mirofish_service.py
+  autoresearch_service.py
+  deploy.sh           — Deploy all Modal services
+
+scripts/              — One-off scripts (seed data, etc.)
 ```
 
-## TypeScript & Composite Projects
+## Tech Stack
 
-Every package extends `tsconfig.base.json` which sets `composite: true`. The root `tsconfig.json` lists all packages as project references. This means:
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, Vite, TailwindCSS v4, Shadcn UI, Recharts, Framer Motion |
+| Backend | Express 5, TypeScript, Drizzle ORM |
+| Database | PostgreSQL (Replit managed) |
+| Auth | Replit OIDC (openid-client, cookie sessions in PostgreSQL) |
+| Billing | Stripe (Replit native connector, stripe-replit-sync) |
+| GPU Inference | Modal Labs serverless A10G endpoints |
+| AI Models | TRIBE v2, MiroFish-Offline, karpathy/autoresearch |
 
-- **Always typecheck from the root** — run `pnpm run typecheck` (which runs `tsc --build --emitDeclarationOnly`). This builds the full dependency graph so that cross-package imports resolve correctly. Running `tsc` inside a single package will fail if its dependencies haven't been built yet.
-- **`emitDeclarationOnly`** — we only emit `.d.ts` files during typecheck; actual JS bundling is handled by esbuild/tsx/vite...etc, not `tsc`.
-- **Project references** — when package A depends on package B, A's `tsconfig.json` must list B in its `references` array. `tsc --build` uses this to determine build order and skip up-to-date packages.
+## API Endpoints
 
-## Root Scripts
+| Method | Path | Description |
+|---|---|---|
+| GET | /api/healthz | Health check |
+| GET | /api/auth/user | Get current user (or null) |
+| GET | /api/auth/login | Initiate Replit OIDC login |
+| GET | /api/auth/callback | OIDC callback |
+| GET | /api/auth/logout | Logout |
+| POST | /api/upload | Upload file or URL for simulation |
+| POST | /api/simulate | Start simulation |
+| GET | /api/simulations | List user's simulations |
+| GET | /api/simulations/:id | Get simulation details + result |
+| GET | /api/simulations/:id/status | Poll simulation status |
+| GET | /api/usage | Get user's monthly usage |
+| GET | /api/stripe/publishable-key | Get Stripe publishable key |
+| GET | /api/stripe/products-with-prices | List Stripe products |
+| POST | /api/stripe/checkout | Create checkout session |
+| POST | /api/stripe/portal | Create customer portal session |
+| GET | /api/stripe/subscription | Get user subscription |
+| POST | /api/stripe/webhook | Stripe webhook (raw body, pre-json) |
 
-- `pnpm run build` — runs `typecheck` first, then recursively runs `build` in all packages that define it
-- `pnpm run typecheck` — runs `tsc --build --emitDeclarationOnly` using project references
+## Simulation Pipeline
 
-## Packages
+```
+Upload (file/URL) → POST /api/upload → {uploadId}
+                 → POST /api/simulate {uploadId} → {simulationId}
+                 → Poll GET /api/simulations/:id/status every 2s:
+                     pending → running_tribe → running_mirofish → running_autoresearch → completed
+                 → GET /api/simulations/:id → full results
+```
 
-### `artifacts/api-server` (`@workspace/api-server`)
+When `MODAL_TOKEN_ID` is set, the pipeline calls real Modal GPU services.
+Without it (development), deterministic demo results are returned.
 
-Express 5 API server. Routes live in `src/routes/` and use `@workspace/api-zod` for request and response validation and `@workspace/db` for persistence.
+## Database Schema
 
-- Entry: `src/index.ts` — reads `PORT`, starts Express
-- App setup: `src/app.ts` — mounts CORS, JSON/urlencoded parsing, routes at `/api`
-- Routes: `src/routes/index.ts` mounts sub-routers; `src/routes/health.ts` exposes `GET /health` (full path: `/api/health`)
-- Depends on: `@workspace/db`, `@workspace/api-zod`
-- `pnpm --filter @workspace/api-server run dev` — run the dev server
-- `pnpm --filter @workspace/api-server run build` — production esbuild bundle (`dist/index.cjs`)
-- Build bundles an allowlist of deps (express, cors, pg, drizzle-orm, zod, etc.) and externalizes the rest
+- **sessions** — Replit OIDC sessions (mandatory)
+- **users** — Users with Stripe fields (stripe_customer_id, tier, usage_this_month)
+- **uploads** — Uploaded content (file path or URL)
+- **simulations** — Simulation records with JSONB results
+- Plus stripe-replit-sync managed tables (stripe_*)
 
-### `lib/db` (`@workspace/db`)
+## Auth Flow
 
-Database layer using Drizzle ORM with PostgreSQL. Exports a Drizzle client instance and schema models.
+- Cookie-based sessions stored in PostgreSQL
+- `useAuth()` from `@workspace/replit-auth-web` → hits `/api/auth/user`
+- Login: redirect to `/api/auth/login?returnTo=/`
+- OIDC callback: `/api/auth/callback`
+- Logout: `/api/auth/logout`
 
-- `src/index.ts` — creates a `Pool` + Drizzle instance, exports schema
-- `src/schema/index.ts` — barrel re-export of all models
-- `src/schema/<modelname>.ts` — table definitions with `drizzle-zod` insert schemas (no models definitions exist right now)
-- `drizzle.config.ts` — Drizzle Kit config (requires `DATABASE_URL`, automatically provided by Replit)
-- Exports: `.` (pool, db, schema), `./schema` (schema only)
+## Billing
 
-Production migrations are handled by Replit when publishing. In development, we just use `pnpm --filter @workspace/db run push`, and we fallback to `pnpm --filter @workspace/db run push-force`.
+- Free: 5 simulations/month
+- Pro: $49/month (Stripe subscription)
+- Stripe connected via Replit native integration (no hardcoded keys)
+- Webhook: POST /api/stripe/webhook (registered BEFORE express.json())
 
-### `lib/api-spec` (`@workspace/api-spec`)
+## Environment Variables (Required for Production)
 
-Owns the OpenAPI 3.1 spec (`openapi.yaml`) and the Orval config (`orval.config.ts`). Running codegen produces output into two sibling packages:
+| Variable | Source | Description |
+|---|---|---|
+| DATABASE_URL | Replit managed | PostgreSQL connection string |
+| REPL_ID | Replit auto | Used as OIDC client_id |
+| REPLIT_CONNECTORS_HOSTNAME | Replit auto | For Stripe connector |
+| MODAL_TOKEN_ID | modal.com → Settings | Modal API token (for real GPU) |
+| MODAL_TOKEN_SECRET | modal.com → Settings | Modal API secret |
 
-1. `lib/api-client-react/src/generated/` — React Query hooks + fetch client
-2. `lib/api-zod/src/generated/` — Zod schemas
+## Deploying Modal GPU Services
 
-Run codegen: `pnpm --filter @workspace/api-spec run codegen`
+```bash
+pip install modal
+modal token set --token-id $MODAL_TOKEN_ID --token-secret $MODAL_TOKEN_SECRET
+modal secret create neuralvirality-hf-token HF_TOKEN=<your-hf-token>
+bash modal-services/deploy.sh
+```
 
-### `lib/api-zod` (`@workspace/api-zod`)
+After deploying, set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` in Replit secrets.
 
-Generated Zod schemas from the OpenAPI spec (e.g. `HealthCheckResponse`). Used by `api-server` for response validation.
+## Key Development Notes
 
-### `lib/api-client-react` (`@workspace/api-client-react`)
-
-Generated React Query hooks and fetch client from the OpenAPI spec (e.g. `useHealthCheck`, `healthCheck`).
-
-### `scripts` (`@workspace/scripts`)
-
-Utility scripts package. Each script is a `.ts` file in `src/` with a corresponding npm script in `package.json`. Run scripts via `pnpm --filter @workspace/scripts run <script>`. Scripts can import any workspace package (e.g., `@workspace/db`) by adding it as a dependency in `scripts/package.json`.
+- **Never edit** `lib/api-client-react/` or `lib/api-zod/` — they are generated
+- **After OpenAPI changes**: run `pnpm --filter @workspace/api-spec run codegen`
+- **After DB schema changes**: run `pnpm --filter @workspace/db run push`
+- **Stripe webhook MUST** be registered before `express.json()` in app.ts
+- The frontend uses `wouter` for routing (not react-router-dom)
+- Vite config uses `BASE_URL` for path-based routing under the proxy

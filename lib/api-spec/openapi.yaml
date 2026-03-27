@@ -1,22 +1,26 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: NeuralVirality API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: auth
+    description: Authentication operations
+  - name: simulations
+    description: Simulation operations
+  - name: stripe
+    description: Billing operations
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,6 +28,234 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /auth/user:
+    get:
+      operationId: getCurrentAuthUser
+      tags: [auth]
+      summary: Get current authenticated user
+      responses:
+        "200":
+          description: Current user or null
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetCurrentAuthUserResponse"
+
+  /mobile-auth/token-exchange:
+    post:
+      operationId: exchangeMobileAuthorizationCode
+      tags: [auth]
+      summary: Exchange mobile auth code for session token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExchangeMobileAuthorizationCodeBody"
+      responses:
+        "200":
+          description: Session token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExchangeMobileAuthorizationCodeResponse"
+
+  /mobile-auth/logout:
+    post:
+      operationId: logoutMobileSession
+      tags: [auth]
+      summary: Logout mobile session
+      responses:
+        "200":
+          description: Logout result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutMobileSessionResponse"
+
+  /upload:
+    post:
+      operationId: uploadContent
+      tags: [simulations]
+      summary: Upload content for simulation
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                url:
+                  type: string
+                contentType:
+                  type: string
+                  enum: [video, image, url]
+      responses:
+        "200":
+          description: Upload result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadResponse"
+
+  /simulate:
+    post:
+      operationId: runSimulation
+      tags: [simulations]
+      summary: Start a neural virality simulation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunSimulationBody"
+      responses:
+        "200":
+          description: Simulation started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunSimulationResponse"
+
+  /simulations:
+    get:
+      operationId: listSimulations
+      tags: [simulations]
+      summary: List user simulations
+      responses:
+        "200":
+          description: List of simulations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSimulationsResponse"
+
+  /simulations/{id}:
+    get:
+      operationId: getSimulation
+      tags: [simulations]
+      summary: Get simulation by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Simulation details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimulationDetail"
+
+  /simulations/{id}/status:
+    get:
+      operationId: getSimulationStatus
+      tags: [simulations]
+      summary: Get simulation job status (for polling)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimulationStatus"
+
+  /usage:
+    get:
+      operationId: getUsage
+      tags: [simulations]
+      summary: Get current user usage stats
+      responses:
+        "200":
+          description: Usage data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageResponse"
+
+  /stripe/products-with-prices:
+    get:
+      operationId: getProductsWithPrices
+      tags: [stripe]
+      summary: List products with prices
+      responses:
+        "200":
+          description: Products and prices
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductsWithPricesResponse"
+
+  /stripe/checkout:
+    post:
+      operationId: createCheckoutSession
+      tags: [stripe]
+      summary: Create Stripe checkout session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCheckoutBody"
+      responses:
+        "200":
+          description: Checkout session URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateCheckoutResponse"
+
+  /stripe/subscription:
+    get:
+      operationId: getUserSubscription
+      tags: [stripe]
+      summary: Get current user subscription
+      responses:
+        "200":
+          description: Subscription info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionResponse"
+
+  /stripe/portal:
+    post:
+      operationId: createPortalSession
+      tags: [stripe]
+      summary: Create customer portal session
+      responses:
+        "200":
+          description: Portal session URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortalSessionResponse"
+
+  /stripe/publishable-key:
+    get:
+      operationId: getStripePublishableKey
+      tags: [stripe]
+      summary: Get Stripe publishable key for frontend
+      responses:
+        "200":
+          description: Publishable key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishableKeyResponse"
+
 components:
   schemas:
     HealthStatus:
@@ -31,6 +263,291 @@ components:
       properties:
         status:
           type: string
-      required:
-        - status
+      required: [status]
 
+    AuthUser:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          nullable: true
+        firstName:
+          type: string
+          nullable: true
+        lastName:
+          type: string
+          nullable: true
+        profileImageUrl:
+          type: string
+          nullable: true
+      required: [id]
+
+    GetCurrentAuthUserResponse:
+      type: object
+      properties:
+        user:
+          oneOf:
+            - $ref: "#/components/schemas/AuthUser"
+            - type: "null"
+      required: [user]
+
+    ExchangeMobileAuthorizationCodeBody:
+      type: object
+      properties:
+        code:
+          type: string
+        code_verifier:
+          type: string
+        redirect_uri:
+          type: string
+        state:
+          type: string
+        nonce:
+          type: string
+          nullable: true
+      required: [code, code_verifier, redirect_uri, state]
+
+    ExchangeMobileAuthorizationCodeResponse:
+      type: object
+      properties:
+        token:
+          type: string
+      required: [token]
+
+    LogoutMobileSessionResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+      required: [success]
+
+    UploadResponse:
+      type: object
+      properties:
+        uploadId:
+          type: string
+        contentType:
+          type: string
+        filename:
+          type: string
+          nullable: true
+        url:
+          type: string
+          nullable: true
+      required: [uploadId, contentType]
+
+    RunSimulationBody:
+      type: object
+      properties:
+        uploadId:
+          type: string
+        isDemo:
+          type: boolean
+      required: [uploadId]
+
+    RunSimulationResponse:
+      type: object
+      properties:
+        simulationId:
+          type: string
+        status:
+          type: string
+      required: [simulationId, status]
+
+    SimulationStatus:
+      type: object
+      properties:
+        simulationId:
+          type: string
+        status:
+          type: string
+          enum: [pending, running_tribe, running_mirofish, running_autoresearch, completed, failed]
+        progress:
+          type: integer
+        currentStep:
+          type: string
+          nullable: true
+        error:
+          type: string
+          nullable: true
+      required: [simulationId, status, progress]
+
+    BrainRegion:
+      type: object
+      properties:
+        name:
+          type: string
+        score:
+          type: number
+        category:
+          type: string
+      required: [name, score, category]
+
+    SwarmPersona:
+      type: object
+      properties:
+        name:
+          type: string
+        age:
+          type: integer
+        archetype:
+          type: string
+        reaction:
+          type: string
+        shareProb:
+          type: number
+      required: [name, age, archetype, reaction, shareProb]
+
+    ContentVariant:
+      type: object
+      properties:
+        rank:
+          type: integer
+        description:
+          type: string
+        score:
+          type: number
+        improvements:
+          type: array
+          items:
+            type: string
+      required: [rank, description, score, improvements]
+
+    SimulationResult:
+      type: object
+      properties:
+        neuralViralityScore:
+          type: number
+        predictedCtr:
+          type: number
+        predictedShareVelocity:
+          type: number
+        brainRegions:
+          type: array
+          items:
+            $ref: "#/components/schemas/BrainRegion"
+        swarmPersonas:
+          type: array
+          items:
+            $ref: "#/components/schemas/SwarmPersona"
+        viralityVelocity:
+          type: number
+        shareProbability:
+          type: number
+        sentimentScore:
+          type: number
+        contentVariants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContentVariant"
+        tribeRawOutput:
+          type: object
+          nullable: true
+        miroFishRawOutput:
+          type: object
+          nullable: true
+      required:
+        - neuralViralityScore
+        - predictedCtr
+        - predictedShareVelocity
+        - brainRegions
+        - swarmPersonas
+        - viralityVelocity
+        - shareProbability
+        - sentimentScore
+        - contentVariants
+
+    SimulationDetail:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        createdAt:
+          type: string
+        contentType:
+          type: string
+        filename:
+          type: string
+          nullable: true
+        url:
+          type: string
+          nullable: true
+        result:
+          oneOf:
+            - $ref: "#/components/schemas/SimulationResult"
+            - type: "null"
+      required: [id, status, createdAt, contentType]
+
+    ListSimulationsResponse:
+      type: object
+      properties:
+        simulations:
+          type: array
+          items:
+            $ref: "#/components/schemas/SimulationDetail"
+      required: [simulations]
+
+    UsageResponse:
+      type: object
+      properties:
+        used:
+          type: integer
+        limit:
+          type: integer
+        tier:
+          type: string
+          enum: [free, pro]
+        resetDate:
+          type: string
+      required: [used, limit, tier, resetDate]
+
+    ProductsWithPricesResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+      required: [data]
+
+    CreateCheckoutBody:
+      type: object
+      properties:
+        priceId:
+          type: string
+      required: [priceId]
+
+    CreateCheckoutResponse:
+      type: object
+      properties:
+        url:
+          type: string
+          nullable: true
+      required: [url]
+
+    SubscriptionResponse:
+      type: object
+      properties:
+        subscription:
+          type: object
+          nullable: true
+      required: [subscription]
+
+    PortalSessionResponse:
+      type: object
+      properties:
+        url:
+          type: string
+          nullable: true
+      required: [url]
+
+    PublishableKeyResponse:
+      type: object
+      properties:
+        publishableKey:
+          type: string
+      required: [publishableKey]
