@@ -1,10 +1,10 @@
 import { Router, type Request, type Response } from "express";
 import { db, simulationsTable, uploadsTable, usersTable } from "@workspace/db";
-import { eq, desc, inArray, and } from "drizzle-orm";
+import { eq, desc, inArray } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-import { ALLOWED_URL_SCHEMES } from "../lib/urlValidator";
+import { validatePublicUrl } from "../lib/urlValidator";
 
 export const simulateRouter = Router();
 
@@ -44,23 +44,15 @@ simulateRouter.post(
       const contentType = (req.body.contentType as string) || "image";
       const rawUrl = req.body.url as string | undefined;
 
-      // SSRF protection: validate URL if provided
+      // SSRF protection: validate URL with DNS resolution to block CNAME tricks
       let safeUrl: string | null = null;
       if (rawUrl) {
         try {
-          const parsed = new URL(rawUrl);
-          if (!ALLOWED_URL_SCHEMES.includes(parsed.protocol)) {
-            res.status(400).json({ error: "Invalid URL scheme. Only http/https are allowed." });
-            return;
-          }
-          // Block private/local IP ranges
-          if (isPrivateHostname(parsed.hostname)) {
-            res.status(400).json({ error: "URLs to internal/private hosts are not allowed." });
-            return;
-          }
-          safeUrl = rawUrl;
-        } catch {
-          res.status(400).json({ error: "Invalid URL format." });
+          safeUrl = await validatePublicUrl(rawUrl);
+        } catch (err) {
+          res.status(400).json({
+            error: err instanceof Error ? err.message : "Invalid URL.",
+          });
           return;
         }
       }
@@ -467,7 +459,9 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   };
 
   const [tribeRes, mirofishRes] = await Promise.allSettled([
-    axios.post(`${baseUrl}-tribe.modal.run/encode`, payload, { headers }),
+    // /predict matches the TRIBE v2 web_endpoint function name
+    axios.post(`${baseUrl}-tribe.modal.run/predict`, payload, { headers }),
+    // /simulate matches the MiroFish web_endpoint function name
     axios.post(`${baseUrl}-mirofish.modal.run/simulate`, payload, { headers }),
   ]);
 
@@ -684,19 +678,3 @@ simulateRouter.post(
     });
   },
 );
-
-function isPrivateHostname(hostname: string): boolean {
-  // Block localhost, private IP ranges, and common internal hostnames
-  const privatePatterns = [
-    /^localhost$/i,
-    /^127\./,
-    /^10\./,
-    /^172\.(1[6-9]|2\d|3[01])\./,
-    /^192\.168\./,
-    /^::1$/,
-    /^fd[0-9a-f]{2}:/i,
-    /^0\./,
-    /^169\.254\./,
-  ];
-  return privatePatterns.some((p) => p.test(hostname));
-}

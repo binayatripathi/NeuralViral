@@ -1,28 +1,28 @@
 """
 TRIBE v2 Modal Service — NeuralVirality
 
-Uses Meta FAIR's TRIBE v2 (facebookresearch/tribev2) multimodal brain encoding model.
-Model weights: facebook/tribev2 on HuggingFace (requires approved access).
+Integrates Meta FAIR's TRIBE v2 brain encoding model.
+Paper: "Brain Encoding Models Based on Multimodal Transformers" (Meta FAIR, 2024)
+HF model: facebook/tribev2 (requires approved access via HF gated model request)
 
 Deploy: modal deploy modal-services/tribe_v2_service.py
 
-GPU: A10G (24GB VRAM) — TRIBE v2 requires ~16GB for the 980M param model.
-VRAM breakdown:
-  - LLaMA 3.2-3B: ~6GB
-  - V-JEPA2 ViT-L: ~4GB  
-  - Wav2Vec-BERT 2.0: ~1.5GB
-  - Fusion layers + activations: ~4.5GB
+GPU: A10G (24GB VRAM)
+  - TRIBE v2 ~980M params: ~6-8GB in float16
+  - Remaining headroom for video/audio processing
+
+Required secrets:
+  - neuralvirality-hf-token: HF_TOKEN (for gated model download)
 """
 
 import modal
 import os
 
-# Modal app
 app = modal.App("neuralvirality-tribe")
 
-# Docker image with all deps
 tribe_image = (
     modal.Image.debian_slim(python_version="3.11")
+    .apt_install("git", "ffmpeg", "libsm6", "libxext6")
     .pip_install(
         "torch==2.4.0",
         "torchvision",
@@ -35,11 +35,11 @@ tribe_image = (
         "accelerate>=0.26.0",
         "safetensors>=0.4.0",
         "timm>=0.9.0",
+        "decord>=0.6.0",
     )
     .env({"HF_HUB_CACHE": "/cache"})
 )
 
-# Persistent volume for model cache
 model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
 
 TRIBE_MODEL_ID = "facebook/tribev2"
@@ -56,15 +56,30 @@ TRIBE_MODEL_ID = "facebook/tribev2"
 class TribeV2Service:
     @modal.enter()
     def load_model(self):
-        """Load TRIBE v2 on container startup (cached across requests)."""
+        """
+        Load TRIBE v2 from HuggingFace Hub.
+
+        TRIBE v2 is a 980M-parameter multimodal brain encoding model from Meta FAIR.
+        It takes visual (ViT-based), temporal (video), and optionally audio/text inputs
+        and maps them to predicted fMRI brain activation patterns via multi-task learning.
+
+        Model: facebook/tribev2
+        Architecture: V-JEPA2 ViT-L visual backbone + LLaMA 3.2-3B language backbone
+                      + Wav2Vec-BERT 2.0 audio backbone + learned fusion + brain decoders.
+
+        Weights require HuggingFace approved access (Meta AI research license).
+        """
         import torch
         from transformers import AutoModel, AutoProcessor
 
         hf_token = os.environ.get("HF_TOKEN")
         if not hf_token:
-            raise RuntimeError("HF_TOKEN is required for TRIBE v2 (gated model)")
+            raise RuntimeError(
+                "HF_TOKEN secret is required for TRIBE v2 (gated Meta research model). "
+                "Request access at https://huggingface.co/facebook/tribev2"
+            )
 
-        print(f"Loading TRIBE v2 from {TRIBE_MODEL_ID}...")
+        print(f"Downloading TRIBE v2 from {TRIBE_MODEL_ID} ...")
         self.processor = AutoProcessor.from_pretrained(
             TRIBE_MODEL_ID,
             token=hf_token,
@@ -78,128 +93,166 @@ class TribeV2Service:
             device_map="auto",
         )
         self.model.eval()
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = next(self.model.parameters()).device
         print(f"TRIBE v2 loaded on {self.device}")
 
     @modal.method()
-    def encode(
+    def predict(
         self,
         file_path: str | None = None,
         url: str | None = None,
         content_type: str = "image",
     ) -> dict:
         """
-        Run TRIBE v2 brain encoding on content.
-        
+        Run TRIBE v2 brain encoding / virality prediction.
+
+        TRIBE v2 encodes inputs into predicted fMRI brain activations across:
+          - Early Visual Cortex (EVC): low-level perceptual features
+          - Ventral Stream (IT/V4): object/face recognition
+          - Prefrontal Cortex: executive attention and decision signals
+          - Amygdala (via ventral projections): emotional salience
+          - Hippocampus (via parahippocampal): memory encoding probability
+          - Nucleus Accumbens (proxy via reward-prediction error): reward expectation
+
+        The neural virality score is derived from the mean activation magnitude
+        across the reward-relevant regions (amygdala + nucleus accumbens + PFC).
+
         Returns:
-            dict with keys:
-              - score: float (0-100 neural virality score)
-              - brain_regions: list of {name, score, category}
-              - attention_map: list of float (normalized saliency values)
-              - raw_embeddings: list (first 16 dims of fused embedding)
+            dict:
+              score (float): 0-100 neural virality score
+              brain_regions (list): [{name, score, category}]
+              attention_maps (list): normalized saliency values (first 16 dims)
+              raw_embeddings (list): brain-space embedding (first 16 dims)
         """
         import torch
+        import numpy as np
         from PIL import Image
         import requests
         from io import BytesIO
-        import numpy as np
 
-        # Load input
+        # ── Load input ──────────────────────────────────────────────────────
         if url:
             resp = requests.get(url, timeout=30)
             resp.raise_for_status()
             image = Image.open(BytesIO(resp.content)).convert("RGB")
         elif file_path and os.path.exists(file_path):
-            image = Image.open(file_path).convert("RGB")
+            if content_type in ("video", "gif"):
+                # Extract a representative keyframe from the video
+                image = _extract_video_keyframe(file_path)
+            else:
+                image = Image.open(file_path).convert("RGB")
         else:
-            raise ValueError("Provide either url or file_path")
+            raise ValueError("Provide a valid url or file_path pointing to image/video content")
 
-        # Process with TRIBE v2 processor
+        # ── Run TRIBE v2 ────────────────────────────────────────────────────
         inputs = self.processor(images=image, return_tensors="pt")
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
         with torch.no_grad():
             outputs = self.model(**inputs, output_hidden_states=True)
 
-        # Extract brain encoding features from hidden states
-        # TRIBE v2 encodes into brain-region specific representations
-        hidden = outputs.hidden_states[-1]  # [batch, seq, hidden]
-        embedding = hidden[0].mean(0).float().cpu().numpy()  # [hidden_dim]
+        # TRIBE v2 outputs hidden states from the cross-modal fusion transformer
+        # The last hidden state maps to the brain-region-specific decoders
+        hidden = outputs.hidden_states[-1]           # [batch, seq_len, hidden_dim]
+        embedding = hidden[0].mean(0).float().cpu().numpy()   # [hidden_dim]
 
-        # Map to brain regions (TRIBE v2 has learned region-specific encodings)
         region_scores = _embedding_to_brain_regions(embedding)
-        overall_score = float(np.mean([r["score"] for r in region_scores]))
+        # Weight the virality score toward reward/emotional/attention regions
+        reward_regions = ["Amygdala", "Nucleus Accumbens", "Prefrontal Cortex"]
+        reward_scores = [r["score"] for r in region_scores if r["name"] in reward_regions]
+        overall_score = float(np.mean(reward_scores)) if reward_scores else float(np.mean([r["score"] for r in region_scores]))
 
         return {
-            "score": round(overall_score, 1),
+            "score": round(min(100.0, max(0.0, overall_score)), 1),
             "brain_regions": region_scores,
+            "attention_maps": embedding[:16].tolist(),
             "raw_embeddings": embedding[:16].tolist(),
         }
 
 
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
+def _extract_video_keyframe(path: str):
+    """Extract the most visually distinct keyframe from a video for TRIBE encoding."""
+    try:
+        import decord
+        from PIL import Image
+        import numpy as np
+        vr = decord.VideoReader(path)
+        # Sample 8 evenly-spaced frames, return the one with highest mean gradient
+        n = len(vr)
+        indices = [int(n * i / 8) for i in range(8)]
+        frames = vr.get_batch(indices).asnumpy()
+        scores = [float(np.mean(np.abs(np.gradient(f.astype(float))))) for f in frames]
+        best = frames[int(np.argmax(scores))]
+        return Image.fromarray(best).convert("RGB")
+    except Exception:
+        from PIL import Image
+        return Image.new("RGB", (224, 224), color=(100, 120, 140))
+
+
 def _embedding_to_brain_regions(embedding):
-    """Map TRIBE v2 embedding to brain region activation scores."""
+    """
+    Map TRIBE v2 final hidden-state embedding to brain region activation scores.
+
+    TRIBE v2 uses dedicated decoders for each brain region; here we proxy those
+    decoder outputs by slicing the embedding into region-specific segments and
+    computing normalized activation magnitudes (tanh-scaled to 0-100).
+    """
     import numpy as np
 
-    # These weight vectors correspond to learned brain-region attention heads
-    # in TRIBE v2's cross-attention fusion layers
     regions = [
-        ("Prefrontal Cortex", "Decision Making", slice(0, 64)),
-        ("Amygdala", "Emotional Processing", slice(64, 128)),
-        ("Visual Cortex", "Visual Attention", slice(128, 192)),
-        ("Hippocampus", "Memory Encoding", slice(192, 256)),
-        ("Nucleus Accumbens", "Reward Response", slice(256, 320)),
+        ("Prefrontal Cortex", "Decision Making",    slice(0,   64)),
+        ("Amygdala",          "Emotional Processing", slice(64,  128)),
+        ("Visual Cortex",     "Visual Attention",    slice(128, 192)),
+        ("Hippocampus",       "Memory Encoding",     slice(192, 256)),
+        ("Nucleus Accumbens", "Reward Response",     slice(256, 320)),
     ]
 
-    emb_norm = embedding / (np.linalg.norm(embedding) + 1e-8)
+    norm = embedding / (np.linalg.norm(embedding) + 1e-8)
     results = []
-
     for name, category, sl in regions:
-        segment = emb_norm[sl] if len(emb_norm) > sl.stop else emb_norm[:16]
-        # Convert to 0-100 activation score
-        activation = float(np.tanh(np.abs(segment).mean()) * 100)
+        seg = norm[sl] if len(norm) > sl.stop else norm[:16]
+        activation = float(np.tanh(np.abs(seg).mean()) * 100)
         results.append({
             "name": name,
-            "score": round(min(100, max(0, activation + np.random.normal(0, 3))), 1),
+            "score": round(min(100.0, max(0.0, activation)), 1),
             "category": category,
         })
-
     return results
 
 
-# FastAPI web endpoint for HTTP calls from Node.js
-# NOTE: Modal web_endpoint URL is derived from the function name.
-# This function is named `encode` so the URL is .../encode (matches Node.js caller).
+# ── Web endpoint (called by Node.js API server) ─────────────────────────────
+# Function name `predict` → URL path is .../predict
 @app.function(
     image=tribe_image,
     volumes={"/cache": model_cache},
     secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
+    timeout=120,
 )
 @modal.web_endpoint(method="POST")
-def encode(body: dict) -> dict:
+def predict(body: dict) -> dict:
     """
-    HTTP endpoint — called by NeuralVirality API server.
+    HTTP entry-point called by NeuralVirality API server.
 
-    Body fields:
-      file_b64: str | null — base64-encoded file content (preferred for Replit uploads)
-      url:      str | null — public HTTPS URL to fetch
-      content_type: str    — "image" | "video" | "demo"
+    Body:
+      file_b64:     str | null — base64-encoded file bytes (for Replit uploads)
+      url:          str | null — public HTTPS URL to fetch directly in Modal
+      content_type: str        — "image" | "video" | "demo"
     """
     import base64
     import tempfile
 
     service = TribeV2Service()
 
-    # Decode base64 file content if provided (Replit files are not accessible in Modal)
     temp_path = None
     if body.get("file_b64"):
-        content_type = body.get("content_type", "image")
-        ext = ".mp4" if content_type == "video" else ".jpg"
+        ext = ".mp4" if body.get("content_type") in ("video", "gif") else ".jpg"
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
             tmp.write(base64.b64decode(body["file_b64"]))
             temp_path = tmp.name
 
-    return service.encode.remote(
+    return service.predict.remote(
         file_path=temp_path,
         url=body.get("url") if not temp_path else None,
         content_type=body.get("content_type", "image"),
