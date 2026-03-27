@@ -63,10 +63,13 @@ export class WebhookHandlers {
     let event: Stripe.Event;
     if (webhookSecret) {
       event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
-    } else {
-      // In development without a webhook secret, parse the payload directly
-      logger.warn("STRIPE_WEBHOOK_SECRET not set — skipping signature verification");
+    } else if (process.env.NODE_ENV !== "production") {
+      // Development only: allow unsigned events for local webhook testing
+      logger.warn("STRIPE_WEBHOOK_SECRET not set — accepting unsigned event (dev only)");
       event = JSON.parse(payload.toString()) as Stripe.Event;
+    } else {
+      // Fail closed in production: never accept unsigned webhooks
+      throw new Error("STRIPE_WEBHOOK_SECRET must be configured in production");
     }
 
     const eventType = event.type as StripeEventType;

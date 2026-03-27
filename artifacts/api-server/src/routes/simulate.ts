@@ -433,6 +433,19 @@ interface UploadRecord {
   contentType: string;
 }
 
+/**
+ * Base64-encode a local file so it can be sent to Modal over HTTP.
+ * Modal containers cannot access Replit's local filesystem.
+ */
+async function readFileAsBase64(filePath: string): Promise<string | null> {
+  try {
+    const data = await fs.promises.readFile(filePath);
+    return data.toString("base64");
+  } catch {
+    return null;
+  }
+}
+
 async function callModalServices(upload: UploadRecord): Promise<Record<string, unknown>> {
   const axios = (await import("axios")).default;
   const orgName = process.env.MODAL_ORG_NAME ?? "modal-labs";
@@ -441,9 +454,15 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     Authorization: `Token ${process.env.MODAL_TOKEN_ID}:${process.env.MODAL_TOKEN_SECRET}`,
     "Content-Type": "application/json",
   };
+
+  // Encode the file as base64 so Modal can receive it (Modal ≠ Replit filesystem)
+  const file_b64 = upload.filePath
+    ? await readFileAsBase64(upload.filePath)
+    : null;
+
   const payload = {
-    file_path: upload.filePath ?? null,
-    url: upload.url ?? null,
+    file_b64,
+    url: file_b64 ? null : (upload.url ?? null),
     content_type: upload.contentType,
   };
 
@@ -561,6 +580,110 @@ function generateDemoResult(contentType: string): {
 function delay(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
+
+// ─── Pro-only AutoResearch Iteration ────────────────────────────────────────
+// POST /api/autoresearch/iterate — requires Pro tier
+// Runs additional AutoResearch optimization passes on an existing completed simulation
+simulateRouter.post(
+  "/autoresearch/iterate",
+  async (req: Request, res: Response) => {
+    if (!req.isAuthenticated()) {
+      res.status(401).json({ error: "Login required" });
+      return;
+    }
+
+    const [user] = await db
+      .select()
+      .from(usersTable)
+      .where(eq(usersTable.id, req.user.id));
+
+    if (!user || user.tier !== "pro") {
+      res.status(403).json({
+        error: "AutoResearch iterations are available on the Pro plan",
+        code: "PRO_REQUIRED",
+      });
+      return;
+    }
+
+    const { simulationId, iterations = 5 } = req.body as {
+      simulationId: string;
+      iterations?: number;
+    };
+
+    // Ownership: must own the simulation
+    const [sim] = await db
+      .select()
+      .from(simulationsTable)
+      .where(eq(simulationsTable.id, simulationId));
+
+    if (!sim || sim.userId !== req.user.id) {
+      res.status(404).json({ error: "Simulation not found" });
+      return;
+    }
+
+    if (sim.status !== "completed") {
+      res.status(400).json({ error: "Simulation must be completed to iterate" });
+      return;
+    }
+
+    const existingResult = sim.result as Record<string, unknown> | null;
+
+    // Call AutoResearch Modal service for additional iterations
+    let updatedVariants: unknown[] = [];
+    if (process.env.MODAL_TOKEN_ID) {
+      try {
+        const axios = (await import("axios")).default;
+        const orgName = process.env.MODAL_ORG_NAME ?? "modal-labs";
+        const autoRes = await axios.post(
+          `https://${orgName}--neuralvirality-autoresearch.modal.run/optimize`,
+          {
+            content_type: (existingResult?.contentType ?? "image"),
+            neural_score: existingResult?.neuralViralityScore ?? 70,
+            virality_velocity: existingResult?.viralityVelocity ?? 0.5,
+            share_probability: existingResult?.shareProbability ?? 0.4,
+            swarm_reactions: existingResult?.swarmPersonas ?? [],
+            num_variants: 4,
+            iterations: Math.min(iterations, 10),
+          },
+          {
+            headers: {
+              Authorization: `Token ${process.env.MODAL_TOKEN_ID}:${process.env.MODAL_TOKEN_SECRET}`,
+            },
+          },
+        );
+        updatedVariants =
+          (autoRes.data as { content_variants?: unknown[] }).content_variants ??
+          [];
+      } catch (err) {
+        console.warn("AutoResearch Modal call failed, using local fallback:", err);
+      }
+    }
+
+    if (updatedVariants.length === 0 && existingResult) {
+      // Local deterministic fallback when Modal is not available
+      const baseScore = (existingResult.neuralViralityScore as number) ?? 70;
+      updatedVariants = [
+        { rank: 1, description: "Add urgency with countdown timer overlay", score: baseScore + 9, improvements: ["Flash sale badge", "Countdown animation", "Limited stock indicator"] },
+        { rank: 2, description: "Lead with user-generated content testimonial", score: baseScore + 7, improvements: ["Real customer face", "Before/after split", "Authentic caption"] },
+        { rank: 3, description: "Gamify the CTA with micro-reward language", score: baseScore + 5, improvements: ["Spin-to-win element", "Points badge", "Challenge framing"] },
+        { rank: 4, description: "Platform-native format (vertical, no border)", score: baseScore + 3, improvements: ["Aspect ratio 9:16", "No letterboxing", "Safe-zone caption"] },
+      ];
+    }
+
+    // Persist updated variants back to simulation result
+    const updatedResult = { ...(existingResult ?? {}), contentVariants: updatedVariants, autoResearchIterations: iterations };
+    await db
+      .update(simulationsTable)
+      .set({ result: updatedResult })
+      .where(eq(simulationsTable.id, simulationId));
+
+    res.json({
+      simulationId,
+      iterations,
+      contentVariants: updatedVariants,
+    });
+  },
+);
 
 function isPrivateHostname(hostname: string): boolean {
   // Block localhost, private IP ranges, and common internal hostnames

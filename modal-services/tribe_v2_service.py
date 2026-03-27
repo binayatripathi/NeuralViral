@@ -168,17 +168,39 @@ def _embedding_to_brain_regions(embedding):
 
 
 # FastAPI web endpoint for HTTP calls from Node.js
+# NOTE: Modal web_endpoint URL is derived from the function name.
+# This function is named `encode` so the URL is .../encode (matches Node.js caller).
 @app.function(
     image=tribe_image,
     volumes={"/cache": model_cache},
     secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
 )
 @modal.web_endpoint(method="POST")
-def encode_endpoint(body: dict) -> dict:
-    """HTTP endpoint — called by NeuralVirality API server."""
+def encode(body: dict) -> dict:
+    """
+    HTTP endpoint — called by NeuralVirality API server.
+
+    Body fields:
+      file_b64: str | null — base64-encoded file content (preferred for Replit uploads)
+      url:      str | null — public HTTPS URL to fetch
+      content_type: str    — "image" | "video" | "demo"
+    """
+    import base64
+    import tempfile
+
     service = TribeV2Service()
+
+    # Decode base64 file content if provided (Replit files are not accessible in Modal)
+    temp_path = None
+    if body.get("file_b64"):
+        content_type = body.get("content_type", "image")
+        ext = ".mp4" if content_type == "video" else ".jpg"
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(base64.b64decode(body["file_b64"]))
+            temp_path = tmp.name
+
     return service.encode.remote(
-        file_path=body.get("file_path"),
-        url=body.get("url"),
+        file_path=temp_path,
+        url=body.get("url") if not temp_path else None,
         content_type=body.get("content_type", "image"),
     )

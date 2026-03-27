@@ -175,13 +175,30 @@ Respond with ONLY a decimal number like 0.73."""
     secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
 )
 @modal.web_endpoint(method="POST")
-def simulate_endpoint(body: dict) -> dict:
-    """HTTP endpoint — called by NeuralVirality API server."""
+def simulate(body: dict) -> dict:
+    """
+    HTTP endpoint — called by NeuralVirality API server.
+    Function name `simulate` determines the URL path (.../simulate).
+
+    Body fields:
+      file_b64:            str | null — base64-encoded file (Replit uploads)
+      url:                 str | null — public HTTPS URL
+      content_type:        str — "image" | "video" | "demo"
+      content_description: str — optional content description
+      tribe_score:         float — neural virality score from TRIBE v2
+    """
+    import base64, tempfile
     service = MiroFishService()
+    temp_path = None
+    if body.get("file_b64"):
+        ext = ".mp4" if body.get("content_type") == "video" else ".jpg"
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(base64.b64decode(body["file_b64"]))
+            temp_path = tmp.name
     return service.simulate.remote(
         content_type=body.get("content_type", "image"),
         content_description=body.get("content_description", "advertisement"),
         tribe_score=float(body.get("tribe_score", 70.0)),
-        file_path=body.get("file_path"),
-        url=body.get("url"),
+        file_path=temp_path,
+        url=body.get("url") if not temp_path else None,
     )

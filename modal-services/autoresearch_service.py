@@ -185,8 +185,20 @@ EXPECTED SCORE: [number 0-100]"""
     secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
 )
 @modal.web_endpoint(method="POST")
-def optimize_endpoint(body: dict) -> dict:
-    """HTTP endpoint — called by NeuralVirality API server."""
+def optimize(body: dict) -> dict:
+    """
+    HTTP endpoint — called by NeuralVirality API server.
+    Function name `optimize` determines the URL path (.../optimize).
+
+    Body fields (all from prior TRIBE v2 + MiroFish outputs):
+      content_type:     str
+      neural_score:     float
+      virality_velocity: float
+      share_probability: float
+      swarm_reactions:  list
+      num_variants:     int
+      iterations:       int
+    """
     service = AutoResearchService()
     return service.optimize.remote(
         content_type=body.get("content_type", "image"),
