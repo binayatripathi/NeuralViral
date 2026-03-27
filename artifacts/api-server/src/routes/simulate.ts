@@ -1,16 +1,16 @@
 import { Router, type Request, type Response } from "express";
 import { db, simulationsTable, uploadsTable, usersTable } from "@workspace/db";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, inArray, and } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import { ALLOWED_URL_SCHEMES } from "../lib/urlValidator";
 
 export const simulateRouter = Router();
 
-// Free tier limit
 const FREE_LIMIT = 5;
 
-// Multer setup - store in /tmp/uploads
+// Multer setup — store in /tmp/uploads
 const uploadDir = "/tmp/neural-virality-uploads";
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
 
@@ -42,7 +42,28 @@ simulateRouter.post(
   async (req: Request, res: Response) => {
     try {
       const contentType = (req.body.contentType as string) || "image";
-      const url = req.body.url as string | undefined;
+      const rawUrl = req.body.url as string | undefined;
+
+      // SSRF protection: validate URL if provided
+      let safeUrl: string | null = null;
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl);
+          if (!ALLOWED_URL_SCHEMES.includes(parsed.protocol)) {
+            res.status(400).json({ error: "Invalid URL scheme. Only http/https are allowed." });
+            return;
+          }
+          // Block private/local IP ranges
+          if (isPrivateHostname(parsed.hostname)) {
+            res.status(400).json({ error: "URLs to internal/private hosts are not allowed." });
+            return;
+          }
+          safeUrl = rawUrl;
+        } catch {
+          res.status(400).json({ error: "Invalid URL format." });
+          return;
+        }
+      }
 
       const [uploadRecord] = await db
         .insert(uploadsTable)
@@ -51,7 +72,7 @@ simulateRouter.post(
           contentType,
           filename: req.file?.originalname ?? null,
           filePath: req.file?.path ?? null,
-          url: url ?? null,
+          url: safeUrl,
         })
         .returning();
 
@@ -59,7 +80,7 @@ simulateRouter.post(
         uploadId: uploadRecord.id,
         contentType,
         filename: req.file?.originalname ?? null,
-        url: url ?? null,
+        url: safeUrl,
       });
     } catch (err) {
       console.error("Upload error:", err);
@@ -69,40 +90,60 @@ simulateRouter.post(
 );
 
 // Usage check
-async function checkUsage(userId: string): Promise<boolean> {
+async function checkAndIncrementUsage(userId: string): Promise<{ allowed: boolean; reason?: string }> {
   const [user] = await db
     .select()
     .from(usersTable)
     .where(eq(usersTable.id, userId));
 
-  if (!user) return false;
+  if (!user) return { allowed: false, reason: "User not found" };
 
   // Reset usage if new month
   const resetDate = user.usageResetDate ?? new Date(0);
   const now = new Date();
+  let currentUsed = user.simulationsUsedThisMonth ?? 0;
+
   if (
     resetDate.getMonth() !== now.getMonth() ||
     resetDate.getFullYear() !== now.getFullYear()
   ) {
     await db
       .update(usersTable)
-      .set({ simulationsUsedThisMonth: 0, usageResetDate: now })
+      .set({ simulationsUsedThisMonth: 1, usageResetDate: now })
       .where(eq(usersTable.id, userId));
-    return true;
+    return { allowed: true };
   }
 
-  if (user.tier === "pro") return true;
+  if (user.tier === "pro") {
+    await db
+      .update(usersTable)
+      .set({ simulationsUsedThisMonth: currentUsed + 1 })
+      .where(eq(usersTable.id, userId));
+    return { allowed: true };
+  }
 
-  return (user.simulationsUsedThisMonth ?? 0) < FREE_LIMIT;
+  if (currentUsed >= FREE_LIMIT) {
+    return { allowed: false, reason: "Monthly limit reached" };
+  }
+
+  await db
+    .update(usersTable)
+    .set({ simulationsUsedThisMonth: currentUsed + 1 })
+    .where(eq(usersTable.id, userId));
+
+  return { allowed: true };
 }
 
 // Start simulation
 simulateRouter.post("/simulate", async (req: Request, res: Response) => {
   try {
-    const { uploadId, isDemo } = req.body as {
-      uploadId: string;
+    const body = req.body as {
+      uploadId?: string;
       isDemo?: boolean;
+      demo?: boolean;
     };
+    const isDemo = Boolean(body.isDemo ?? body.demo);
+    const uploadId = body.uploadId ?? "";
 
     // If not demo, check auth and usage
     if (!isDemo) {
@@ -111,15 +152,30 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
         return;
       }
 
-      const canRun = await checkUsage(req.user!.id);
-      if (!canRun) {
+      const usage = await checkAndIncrementUsage(req.user.id);
+      if (!usage.allowed) {
         res.status(402).json({
-          error: "Monthly limit reached",
+          error: usage.reason ?? "Monthly limit reached",
           code: "LIMIT_REACHED",
-          upgradeUrl: "/api/stripe/checkout",
         });
         return;
       }
+    }
+
+    // For demo mode with no uploadId, create a placeholder demo upload
+    let resolvedUploadId = uploadId;
+    if (!resolvedUploadId) {
+      const [demoUpload] = await db
+        .insert(uploadsTable)
+        .values({
+          userId: req.user?.id ?? null,
+          contentType: "demo",
+          filename: "demo-ad.mp4",
+          filePath: null,
+          url: null,
+        })
+        .returning();
+      resolvedUploadId = demoUpload.id;
     }
 
     // Create simulation record
@@ -127,26 +183,15 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       .insert(simulationsTable)
       .values({
         userId: req.user?.id ?? null,
-        uploadId,
+        uploadId: resolvedUploadId,
         status: "pending",
         progress: 0,
         isDemo: isDemo ? "true" : "false",
       })
       .returning();
 
-    // Increment usage counter for authenticated users
-    if (!isDemo && req.user) {
-      await db
-        .update(usersTable)
-        .set({
-          simulationsUsedThisMonth:
-            db.$count(simulationsTable, eq(simulationsTable.userId, req.user.id)) as unknown as number,
-        })
-        .where(eq(usersTable.id, req.user.id));
-    }
-
     // Kick off async simulation pipeline (fire and forget)
-    runSimulationPipeline(simulation.id, uploadId).catch((err) => {
+    runSimulationPipeline(simulation.id, resolvedUploadId).catch((err) => {
       console.error(`Simulation ${simulation.id} pipeline error:`, err);
     });
 
@@ -157,18 +202,26 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
   }
 });
 
-// Poll status
+// Poll status — IDOR: only owner or demo sims
 simulateRouter.get(
   "/simulations/:id/status",
   async (req: Request, res: Response) => {
     try {
+      const simId = String(req.params.id);
       const [sim] = await db
         .select()
         .from(simulationsTable)
-        .where(eq(simulationsTable.id, req.params.id));
+        .where(eq(simulationsTable.id, simId));
 
       if (!sim) {
         res.status(404).json({ error: "Simulation not found" });
+        return;
+      }
+
+      // Ownership check: demo sims are public; otherwise must own it
+      const isDemo = sim.isDemo === "true";
+      if (!isDemo && sim.userId !== (req.user?.id ?? null)) {
+        res.status(403).json({ error: "Forbidden" });
         return;
       }
 
@@ -186,16 +239,24 @@ simulateRouter.get(
   },
 );
 
-// Get simulation details
+// Get simulation details — IDOR protection
 simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
   try {
+    const simId = String(req.params.id);
     const [sim] = await db
       .select()
       .from(simulationsTable)
-      .where(eq(simulationsTable.id, req.params.id));
+      .where(eq(simulationsTable.id, simId));
 
     if (!sim) {
       res.status(404).json({ error: "Not found" });
+      return;
+    }
+
+    // Ownership check
+    const isDemo = sim.isDemo === "true";
+    if (!isDemo && sim.userId !== (req.user?.id ?? null)) {
+      res.status(403).json({ error: "Forbidden" });
       return;
     }
 
@@ -230,17 +291,18 @@ simulateRouter.get("/simulations", async (req: Request, res: Response) => {
     const sims = await db
       .select()
       .from(simulationsTable)
-      .where(eq(simulationsTable.userId, req.user!.id))
+      .where(eq(simulationsTable.userId, req.user.id))
       .orderBy(desc(simulationsTable.createdAt))
       .limit(20);
 
-    const uploadIds = sims.map((s) => s.uploadId);
+    // Fetch all uploads for these simulations in one query
+    const uploadIds = [...new Set(sims.map((s) => s.uploadId))];
     const uploads =
       uploadIds.length > 0
         ? await db
             .select()
             .from(uploadsTable)
-            .where(eq(uploadsTable.id, uploadIds[0]))
+            .where(inArray(uploadsTable.id, uploadIds))
         : [];
 
     const uploadMap = new Map(uploads.map((u) => [u.id, u]));
@@ -272,7 +334,11 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
       used: 0,
       limit: FREE_LIMIT,
       tier: "free",
-      resetDate: new Date().toISOString(),
+      resetDate: new Date(
+        new Date().getFullYear(),
+        new Date().getMonth() + 1,
+        1,
+      ).toISOString(),
     });
     return;
   }
@@ -281,22 +347,16 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
     const [user] = await db
       .select()
       .from(usersTable)
-      .where(eq(usersTable.id, req.user!.id));
+      .where(eq(usersTable.id, req.user.id));
 
     const tier = (user?.tier ?? "free") as "free" | "pro";
     const used = user?.simulationsUsedThisMonth ?? 0;
     const limit = tier === "pro" ? 999 : FREE_LIMIT;
 
-    // Next reset = first day of next month
     const now = new Date();
     const resetDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-    res.json({
-      used,
-      limit,
-      tier,
-      resetDate: resetDate.toISOString(),
-    });
+    res.json({ used, limit, tier, resetDate: resetDate.toISOString() });
   } catch (err) {
     console.error("Usage error:", err);
     res.status(500).json({ error: "Failed to get usage" });
@@ -304,9 +364,6 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
 });
 
 // ─── Simulation Pipeline ────────────────────────────────────────────────────
-// This function calls the real Modal GPU services when they're available.
-// If MODAL_TOKEN_ID is not set, falls back to deterministic dummy results
-// so the UI is still fully functional.
 async function runSimulationPipeline(
   simulationId: string,
   uploadId: string,
@@ -323,7 +380,6 @@ async function runSimulationPipeline(
   };
 
   try {
-    // Get the upload
     const [upload] = await db
       .select()
       .from(uploadsTable)
@@ -341,15 +397,14 @@ async function runSimulationPipeline(
     await updateStatus("running_mirofish", 60, "MiroFish: Running multi-agent virality prediction…");
     await delay(2000);
 
-    await updateStatus("running_autoresearch", 75, "AutoResearch: Optimizing content variants…");
+    await updateStatus("running_autoresearch", 75, "AutoResearch: Generating content optimization loop…");
     await delay(1500);
 
-    await updateStatus("running_autoresearch", 90, "AutoResearch: Generating recommendations…");
+    await updateStatus("running_autoresearch", 90, "AutoResearch: Ranking content variants…");
     await delay(1000);
 
-    // Check if real Modal services are available
-    let result;
-    if (process.env.MODAL_TOKEN_ID) {
+    let result: Record<string, unknown>;
+    if (process.env.MODAL_TOKEN_ID && upload) {
       result = await callModalServices(upload);
     } else {
       result = generateDemoResult(upload?.contentType ?? "image");
@@ -359,55 +414,101 @@ async function runSimulationPipeline(
       .update(simulationsTable)
       .set({ status: "completed", progress: 100, result, currentStep: null })
       .where(eq(simulationsTable.id, simulationId));
-
   } catch (err) {
     console.error("Pipeline error:", err);
     await db
       .update(simulationsTable)
       .set({
         status: "failed",
-        errorMessage: err instanceof Error ? err.message : "Unknown error",
+        errorMessage: err instanceof Error ? err.message : "Unknown pipeline error",
         currentStep: null,
       })
       .where(eq(simulationsTable.id, simulationId));
   }
 }
 
-async function callModalServices(upload: { filePath?: string | null; url?: string | null; contentType: string } | undefined) {
-  const axios = await import("axios");
+interface UploadRecord {
+  filePath?: string | null;
+  url?: string | null;
+  contentType: string;
+}
 
-  const modalApiBase = `https://${process.env.MODAL_ORG_NAME ?? "modal-labs"}--neuralvirality`;
-
-  const payload = {
-    file_path: upload?.filePath ?? null,
-    url: upload?.url ?? null,
-    content_type: upload?.contentType ?? "image",
-  };
-
+async function callModalServices(upload: UploadRecord): Promise<Record<string, unknown>> {
+  const axios = (await import("axios")).default;
+  const orgName = process.env.MODAL_ORG_NAME ?? "modal-labs";
+  const baseUrl = `https://${orgName}--neuralvirality`;
   const headers = {
     Authorization: `Token ${process.env.MODAL_TOKEN_ID}:${process.env.MODAL_TOKEN_SECRET}`,
     "Content-Type": "application/json",
   };
+  const payload = {
+    file_path: upload.filePath ?? null,
+    url: upload.url ?? null,
+    content_type: upload.contentType,
+  };
 
-  const [tribeRes, mirofishRes] = await Promise.all([
-    axios.default.post(`${modalApiBase}-tribe.modal.run/encode`, payload, { headers }).catch((e) => ({ data: null, error: e.message })),
-    axios.default.post(`${modalApiBase}-mirofish.modal.run/simulate`, payload, { headers }).catch((e) => ({ data: null, error: e.message })),
+  const [tribeRes, mirofishRes] = await Promise.allSettled([
+    axios.post(`${baseUrl}-tribe.modal.run/encode`, payload, { headers }),
+    axios.post(`${baseUrl}-mirofish.modal.run/simulate`, payload, { headers }),
   ]);
 
-  return buildResult(tribeRes.data, mirofishRes.data);
-}
+  const tribeData = tribeRes.status === "fulfilled" ? (tribeRes.value.data as Record<string, unknown>) : null;
+  const mirofishData = mirofishRes.status === "fulfilled" ? (mirofishRes.value.data as Record<string, unknown>) : null;
 
-function buildResult(tribeData: Record<string, unknown> | null, mirofishData: Record<string, unknown> | null): Record<string, unknown> {
-  const base = generateDemoResult("image");
+  const base = generateDemoResult(upload.contentType);
+
+  // If both Modal services succeeded, also call autoresearch
+  let autoData: Record<string, unknown> | null = null;
+  if (tribeData && mirofishData) {
+    const autoPayload = {
+      content_type: upload.contentType,
+      neural_score: tribeData.score ?? base.neuralViralityScore,
+      virality_velocity: (mirofishData as { virality_velocity?: number }).virality_velocity ?? base.viralityVelocity,
+      share_probability: (mirofishData as { share_probability?: number }).share_probability ?? base.shareProbability,
+      swarm_reactions: (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? base.swarmPersonas,
+      num_variants: 2,
+    };
+    const autoRes = await axios
+      .post(`${baseUrl}-autoresearch.modal.run/optimize`, autoPayload, { headers })
+      .catch(() => null);
+    autoData = autoRes?.data ?? null;
+  }
+
   return {
     ...base,
-    tribeRawOutput: tribeData ?? null,
-    miroFishRawOutput: mirofishData ?? null,
-    neuralViralityScore: tribeData ? parseFloat(String(tribeData.score ?? base.neuralViralityScore)) : base.neuralViralityScore,
+    neuralViralityScore: tribeData ? Number(tribeData.score ?? base.neuralViralityScore) : base.neuralViralityScore,
+    brainRegions: tribeData?.brain_regions ?? base.brainRegions,
+    swarmPersonas: mirofishData
+      ? ((mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? base.swarmPersonas)
+      : base.swarmPersonas,
+    viralityVelocity: mirofishData
+      ? Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? base.viralityVelocity)
+      : base.viralityVelocity,
+    shareProbability: mirofishData
+      ? Number((mirofishData as { share_probability?: number }).share_probability ?? base.shareProbability)
+      : base.shareProbability,
+    contentVariants: autoData
+      ? ((autoData as { content_variants?: unknown[] }).content_variants ?? base.contentVariants)
+      : base.contentVariants,
+    tribeRawOutput: tribeData,
+    miroFishRawOutput: mirofishData,
   };
 }
 
-function generateDemoResult(contentType: string): Record<string, unknown> {
+function generateDemoResult(contentType: string): {
+  neuralViralityScore: number;
+  predictedCtr: number;
+  predictedShareVelocity: number;
+  viralityVelocity: number;
+  shareProbability: number;
+  sentimentScore: number;
+  brainRegions: Array<{ name: string; score: number; category: string }>;
+  swarmPersonas: Array<{ name: string; age: number; archetype: string; reaction: string; shareProb: number }>;
+  contentVariants: Array<{ rank: number; description: string; score: number; improvements: string[] }>;
+  tribeRawOutput: null;
+  miroFishRawOutput: null;
+} {
+  void contentType;
   const seed = Math.random();
   const score = Math.round(65 + seed * 30);
 
@@ -426,34 +527,10 @@ function generateDemoResult(contentType: string): Record<string, unknown> {
       { name: "Nucleus Accumbens", score: Math.round(50 + seed * 40), category: "Reward Response" },
     ],
     swarmPersonas: [
-      {
-        name: "Alex",
-        age: 24,
-        archetype: "Early Adopter",
-        reaction: "Immediately shares with 3 friends",
-        shareProb: parseFloat((0.7 + seed * 0.25).toFixed(2)),
-      },
-      {
-        name: "Morgan",
-        age: 32,
-        archetype: "Pragmatist",
-        reaction: "Saves for later consideration",
-        shareProb: parseFloat((0.3 + seed * 0.35).toFixed(2)),
-      },
-      {
-        name: "Jordan",
-        age: 45,
-        archetype: "Skeptic",
-        reaction: "Engages but doesn't share",
-        shareProb: parseFloat((0.1 + seed * 0.2).toFixed(2)),
-      },
-      {
-        name: "Casey",
-        age: 19,
-        archetype: "Influencer",
-        reaction: "Reposts to all platforms",
-        shareProb: parseFloat((0.8 + seed * 0.15).toFixed(2)),
-      },
+      { name: "Alex", age: 24, archetype: "Early Adopter", reaction: "Immediately shares with 3 friends", shareProb: parseFloat((0.7 + seed * 0.25).toFixed(2)) },
+      { name: "Morgan", age: 32, archetype: "Pragmatist", reaction: "Saves for later consideration", shareProb: parseFloat((0.3 + seed * 0.35).toFixed(2)) },
+      { name: "Jordan", age: 45, archetype: "Skeptic", reaction: "Engages but doesn't share", shareProb: parseFloat((0.1 + seed * 0.2).toFixed(2)) },
+      { name: "Casey", age: 19, archetype: "Influencer", reaction: "Reposts to all platforms", shareProb: parseFloat((0.8 + seed * 0.15).toFixed(2)) },
     ],
     contentVariants: [
       {
@@ -482,5 +559,21 @@ function generateDemoResult(contentType: string): Record<string, unknown> {
 }
 
 function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+function isPrivateHostname(hostname: string): boolean {
+  // Block localhost, private IP ranges, and common internal hostnames
+  const privatePatterns = [
+    /^localhost$/i,
+    /^127\./,
+    /^10\./,
+    /^172\.(1[6-9]|2\d|3[01])\./,
+    /^192\.168\./,
+    /^::1$/,
+    /^fd[0-9a-f]{2}:/i,
+    /^0\./,
+    /^169\.254\./,
+  ];
+  return privatePatterns.some((p) => p.test(hostname));
 }

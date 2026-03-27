@@ -1,6 +1,6 @@
 import * as oidc from "openid-client";
 import { type Request, type Response, type NextFunction } from "express";
-import type { AuthUser } from "@workspace/api-zod";
+import type { AuthUser } from "../types/auth";
 import {
   clearSession,
   getOidcConfig,
@@ -10,6 +10,7 @@ import {
   type SessionData,
 } from "../lib/auth";
 
+// Augment Express types with our AuthUser
 declare global {
   namespace Express {
     interface User extends AuthUser {}
@@ -19,7 +20,7 @@ declare global {
       user?: User | undefined;
     }
 
-    export interface AuthedRequest {
+    interface AuthedRequest extends Request {
       user: User;
     }
   }
@@ -36,15 +37,11 @@ async function refreshIfExpired(
 
   try {
     const config = await getOidcConfig();
-    const tokens = await oidc.refreshTokenGrant(
-      config,
-      session.refresh_token,
-    );
+    const tokens = await oidc.refreshTokenGrant(config, session.refresh_token);
     session.access_token = tokens.access_token;
     session.refresh_token = tokens.refresh_token ?? session.refresh_token;
-    session.expires_at = tokens.expiresIn()
-      ? now + tokens.expiresIn()!
-      : session.expires_at;
+    const expiresIn = tokens.expiresIn();
+    session.expires_at = expiresIn != null ? now + expiresIn : session.expires_at;
     await updateSession(sid, session);
     return session;
   } catch {

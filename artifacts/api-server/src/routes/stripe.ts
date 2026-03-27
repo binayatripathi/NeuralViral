@@ -25,12 +25,10 @@ stripeRouter.get(
   async (_req: Request, res: Response) => {
     try {
       const stripe = await getUncachableStripeClient();
-      const products = await stripe.products.list({
-        active: true,
-        expand: ["data.default_price"],
-      });
-
-      const prices = await stripe.prices.list({ active: true });
+      const [products, prices] = await Promise.all([
+        stripe.products.list({ active: true }),
+        stripe.prices.list({ active: true }),
+      ]);
 
       const data = products.data.map((product) => ({
         id: product.id,
@@ -68,8 +66,8 @@ stripeRouter.post("/checkout", async (req: Request, res: Response) => {
       line_items: [{ price: priceId, quantity: 1 }],
       success_url: `${baseUrl}/?checkout=success`,
       cancel_url: `${baseUrl}/?checkout=cancel`,
-      client_reference_id: req.user!.id,
-      customer_email: req.user!.email ?? undefined,
+      client_reference_id: req.user.id,
+      customer_email: req.user.email ?? undefined,
     });
 
     res.json({ url: session.url ?? null });
@@ -90,7 +88,7 @@ stripeRouter.get("/subscription", async (req: Request, res: Response) => {
     const [user] = await db
       .select()
       .from(usersTable)
-      .where(eq(usersTable.id, req.user!.id));
+      .where(eq(usersTable.id, req.user.id));
 
     if (!user?.stripeSubscriptionId) {
       res.json({ subscription: null });
@@ -119,7 +117,7 @@ stripeRouter.post("/portal", async (req: Request, res: Response) => {
     const [user] = await db
       .select()
       .from(usersTable)
-      .where(eq(usersTable.id, req.user!.id));
+      .where(eq(usersTable.id, req.user.id));
 
     if (!user?.stripeCustomerId) {
       res.status(400).json({ error: "No Stripe customer found" });

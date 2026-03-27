@@ -1,8 +1,7 @@
 import * as oidc from "openid-client";
 import { Router, type Request, type Response } from "express";
 import { db, usersTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
-import type { AuthUser } from "@workspace/api-zod";
+import type { AuthUser } from "../types/auth";
 import {
   SESSION_COOKIE,
   SESSION_TTL,
@@ -29,12 +28,7 @@ authRouter.get("/login", async (req: Request, res: Response) => {
     const nonce = oidc.randomNonce();
     const state = oidc.randomState();
 
-    pendingStates.set(state, {
-      verifier: codeVerifier,
-      nonce,
-      returnTo,
-    });
-
+    pendingStates.set(state, { verifier: codeVerifier, nonce, returnTo });
     setTimeout(() => pendingStates.delete(state), 5 * 60 * 1000);
 
     const protocol = req.headers["x-forwarded-proto"] || "https";
@@ -76,12 +70,18 @@ authRouter.get("/callback", async (req: Request, res: Response) => {
     const redirectUri = `${protocol}://${host}/api/auth/callback`;
     const currentUrl = new URL(req.originalUrl, `${protocol}://${host}`);
 
-    const tokens = await oidc.authorizationCodeGrant(config, currentUrl, {
-      pkceCodeVerifier: pending.verifier,
-      expectedNonce: pending.nonce,
-      expectedState: state,
-      redirectUri,
-    });
+    // In openid-client v6: pkceCodeVerifier & expectedNonce in checks (3rd param);
+    // redirect_uri goes in tokenEndpointParameters (4th param)
+    const tokens = await oidc.authorizationCodeGrant(
+      config,
+      currentUrl,
+      {
+        pkceCodeVerifier: pending.verifier,
+        expectedNonce: pending.nonce,
+        expectedState: state,
+      },
+      { redirect_uri: redirectUri },
+    );
 
     const claims = tokens.claims();
     if (!claims?.sub) {
@@ -91,10 +91,10 @@ authRouter.get("/callback", async (req: Request, res: Response) => {
 
     const user: AuthUser = {
       id: claims.sub,
-      email: (claims.email as string) ?? null,
-      firstName: (claims.given_name as string) ?? null,
-      lastName: (claims.family_name as string) ?? null,
-      profileImageUrl: (claims.picture as string) ?? null,
+      email: typeof claims.email === "string" ? claims.email : null,
+      firstName: typeof claims.given_name === "string" ? claims.given_name : null,
+      lastName: typeof claims.family_name === "string" ? claims.family_name : null,
+      profileImageUrl: typeof claims.picture === "string" ? claims.picture : null,
     };
 
     await db
@@ -117,13 +117,12 @@ authRouter.get("/callback", async (req: Request, res: Response) => {
         },
       });
 
+    const expiresIn = tokens.expiresIn();
     const sid = await createSession({
       user,
       access_token: tokens.access_token,
       refresh_token: tokens.refresh_token,
-      expires_at: tokens.expiresIn()
-        ? Math.floor(Date.now() / 1000) + tokens.expiresIn()!
-        : undefined,
+      expires_at: expiresIn != null ? Math.floor(Date.now() / 1000) + expiresIn : undefined,
     });
 
     res.cookie(SESSION_COOKIE, sid, {
@@ -157,20 +156,30 @@ authRouter.post(
   "/mobile-auth/token-exchange",
   async (req: Request, res: Response) => {
     try {
-      const { code, code_verifier, redirect_uri, state, nonce } = req.body;
+      const { code, code_verifier, redirect_uri, state, nonce } = req.body as {
+        code: string;
+        code_verifier: string;
+        redirect_uri: string;
+        state: string;
+        nonce?: string;
+      };
 
       const config = await getOidcConfig();
       const currentUrl = new URL(
-        `?code=${code}&state=${state}`,
+        `?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
         "https://placeholder.invalid",
       );
 
-      const tokens = await oidc.authorizationCodeGrant(config, currentUrl, {
-        pkceCodeVerifier: code_verifier,
-        expectedNonce: nonce,
-        expectedState: state,
-        redirectUri: redirect_uri,
-      });
+      const tokens = await oidc.authorizationCodeGrant(
+        config,
+        currentUrl,
+        {
+          pkceCodeVerifier: code_verifier,
+          expectedNonce: nonce,
+          expectedState: state,
+        },
+        { redirect_uri },
+      );
 
       const claims = tokens.claims();
       if (!claims?.sub) {
@@ -180,10 +189,10 @@ authRouter.post(
 
       const user: AuthUser = {
         id: claims.sub,
-        email: (claims.email as string) ?? null,
-        firstName: (claims.given_name as string) ?? null,
-        lastName: (claims.family_name as string) ?? null,
-        profileImageUrl: (claims.picture as string) ?? null,
+        email: typeof claims.email === "string" ? claims.email : null,
+        firstName: typeof claims.given_name === "string" ? claims.given_name : null,
+        lastName: typeof claims.family_name === "string" ? claims.family_name : null,
+        profileImageUrl: typeof claims.picture === "string" ? claims.picture : null,
       };
 
       await db
@@ -202,13 +211,12 @@ authRouter.post(
           },
         });
 
+      const expiresIn = tokens.expiresIn();
       const sid = await createSession({
         user,
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
-        expires_at: tokens.expiresIn()
-          ? Math.floor(Date.now() / 1000) + tokens.expiresIn()!
-          : undefined,
+        expires_at: expiresIn != null ? Math.floor(Date.now() / 1000) + expiresIn : undefined,
       });
 
       res.json({ token: sid });

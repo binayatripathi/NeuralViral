@@ -1,4 +1,50 @@
-import { getStripeSync } from "./stripeClient";
+import Stripe from "stripe";
+import { db, usersTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
+import { getUncachableStripeClient } from "./stripeClient";
+import { logger } from "./lib/logger";
+
+type StripeEventType =
+  | "customer.subscription.created"
+  | "customer.subscription.updated"
+  | "customer.subscription.deleted"
+  | "checkout.session.completed"
+  | "invoice.payment_failed";
+
+/**
+ * Update user tier and Stripe IDs based on subscription state.
+ * Called from Stripe webhook handlers to keep user.tier in sync.
+ */
+async function syncSubscriptionToUser(
+  customerId: string,
+  subscriptionId: string | null,
+  status: string,
+): Promise<void> {
+  const isActive = status === "active" || status === "trialing";
+  const tier = isActive ? "pro" : "free";
+
+  // Find user by stripe_customer_id
+  const [user] = await db
+    .select()
+    .from(usersTable)
+    .where(eq(usersTable.stripeCustomerId, customerId));
+
+  if (!user) {
+    logger.warn({ customerId }, "Webhook: user not found for Stripe customer");
+    return;
+  }
+
+  await db
+    .update(usersTable)
+    .set({
+      stripeSubscriptionId: subscriptionId ?? undefined,
+      tier,
+      updatedAt: new Date(),
+    })
+    .where(eq(usersTable.id, user.id));
+
+  logger.info({ userId: user.id, tier, status }, "User tier synced from Stripe webhook");
+}
 
 export class WebhookHandlers {
   static async processWebhook(payload: Buffer, signature: string): Promise<void> {
@@ -11,7 +57,83 @@ export class WebhookHandlers {
       );
     }
 
-    const sync = await getStripeSync();
-    await sync.processWebhook(payload, signature);
+    const stripe = await getUncachableStripeClient();
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+    let event: Stripe.Event;
+    if (webhookSecret) {
+      event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
+    } else {
+      // In development without a webhook secret, parse the payload directly
+      logger.warn("STRIPE_WEBHOOK_SECRET not set — skipping signature verification");
+      event = JSON.parse(payload.toString()) as Stripe.Event;
+    }
+
+    const eventType = event.type as StripeEventType;
+    logger.info({ eventType }, "Processing Stripe webhook event");
+
+    switch (eventType) {
+      case "checkout.session.completed": {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session.mode === "subscription" && session.customer && session.subscription) {
+          const customerId = typeof session.customer === "string" ? session.customer : session.customer.id;
+          const subscriptionId = typeof session.subscription === "string" ? session.subscription : session.subscription.id;
+
+          // Retrieve subscription to get status
+          const sub = await stripe.subscriptions.retrieve(subscriptionId);
+
+          // Link the customer to the user via client_reference_id
+          if (session.client_reference_id) {
+            await db
+              .update(usersTable)
+              .set({
+                stripeCustomerId: customerId,
+                stripeSubscriptionId: subscriptionId,
+                tier: sub.status === "active" ? "pro" : "free",
+                updatedAt: new Date(),
+              })
+              .where(eq(usersTable.id, session.client_reference_id));
+          } else {
+            await syncSubscriptionToUser(customerId, subscriptionId, sub.status);
+          }
+        }
+        break;
+      }
+
+      case "customer.subscription.created":
+      case "customer.subscription.updated": {
+        const sub = event.data.object as Stripe.Subscription;
+        const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
+        await syncSubscriptionToUser(customerId, sub.id, sub.status);
+        break;
+      }
+
+      case "customer.subscription.deleted": {
+        const sub = event.data.object as Stripe.Subscription;
+        const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
+        await syncSubscriptionToUser(customerId, null, "canceled");
+        break;
+      }
+
+      case "invoice.payment_failed": {
+        const invoice = event.data.object as Stripe.Invoice;
+        const customerId = typeof invoice.customer === "string" ? invoice.customer : invoice.customer?.id;
+        // Access subscription via parent.subscription_details in Stripe API v2025+
+        const invoiceAny = invoice as unknown as Record<string, unknown>;
+        const rawSub =
+          (invoiceAny["subscription"] as string | { id: string } | undefined) ??
+          ((invoiceAny["parent"] as Record<string, unknown> | undefined)
+            ?.["subscription_details"] as Record<string, unknown> | undefined)
+            ?.["subscription"];
+        if (customerId && rawSub) {
+          const subId = typeof rawSub === "string" ? rawSub : (rawSub as { id: string }).id;
+          await syncSubscriptionToUser(customerId, subId, "past_due");
+        }
+        break;
+      }
+
+      default:
+        logger.debug({ eventType }, "Unhandled Stripe event type (ignored)");
+    }
   }
 }
