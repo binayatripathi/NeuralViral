@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "NeuralVirality"
+version = "1.0.0"
+id = "artifacts/neural-virality"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 22908
+
+[services.development]
+run = "pnpm --filter @workspace/neural-virality run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/neural-virality", "run", "build" ]
+publicDir = "artifacts/neural-virality/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "22908"
+BASE_PATH = "/"
