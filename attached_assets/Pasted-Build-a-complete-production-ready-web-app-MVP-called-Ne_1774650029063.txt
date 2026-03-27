@@ -1,0 +1,45 @@
+Build a complete, production-ready web app MVP called **NeuralVirality** using Next.js (frontend) + Python/FastAPI backend (or Flask if simpler). The app must be beautiful, mobile-friendly, and deployable with one click using Replit Deployments (reserved VM or autoscaling).
+
+**Exact Product Pipeline (implement this end-to-end):**
+1. User lands on polished landing page with hero: “Predict if your ad will go viral BEFORE you spend money — powered by real fMRI brain science + offline agent swarms + autonomous optimization.”
+2. Simple auth (email magic link or Google) + dashboard.
+3. Drag-and-drop upload for draft video, storyboard images, or TikTok/YouTube link.
+4. “Run Neural Virality Simulation” button.
+5. Backend flow (must be fully wired):
+   - TRIBE v2 (exact repo: https://github.com/facebookresearch/tribev2 + HF weights https://huggingface.co/facebook/tribev2) runs zero-shot trimodal inference on the video/audio/text stimulus → outputs neural predictions across ~1,000 brain regions (attention, emotion, memory encoding, reward/want-to-buy signals).
+   - MiroFish-Offline swarm (exact repo: https://github.com/nikmcfly/MiroFish-Offline) ingests the content + TRIBE neural priors → builds Neo4j knowledge graph → spins hundreds of diverse local agents (personalities, biases, memory) → simulates social platform reactions (posts, shares, sentiment cascades, virality).
+   - Karpathy autoresearch (exact repo: https://github.com/karpathy/autoresearch) runs the outer optimization loop: reads a program.md goal file, autonomously edits pipeline code/variants, runs measurable experiments, and keeps only changes that improve the final Neural Virality Score.
+6. Results dashboard shows:
+   - Brain heatmaps/visualizations from TRIBE v2
+   - MiroFish swarm report (virality velocity, key personas, share probability)
+   - Overall Neural Virality Score (0-100) + predicted CTR / share velocity
+   - Ranked optimized content variants
+   - Downloadable PDF report + shareable link
+7. “Run Autoresearch Iteration” button (triggers 3–5 overnight-style improvement cycles).
+8. Freemium system: track usage (5 free sims/month), fake Stripe checkout for Pro tier ($49/mo), usage limits.
+
+**Replit Hardware & GPU Instructions (critical — follow exactly):**
+- Replit CAN spin up GPU instances on paid plans (hardware boosts, reserved VMs, and Deployments support NVIDIA GPUs for AI workloads). Free tier is CPU-only with limits and frequent restarts.
+- Configure the Repl and final Deployment to request GPU acceleration wherever needed:
+  - TRIBE v2 inference (Hugging Face transformers — use GPU if available, fallback to quantized CPU model).
+  - MiroFish-Offline (Ollama for local LLMs + Neo4j): enable GPU offloading for Ollama if Replit hardware allows; otherwise use CPU-optimized small models (e.g., qwen2.5:7b or smaller).
+  - Autoresearch loops: single-GPU style experiments.
+- In code, add clear comments and environment variables (e.g., CUDA_VISIBLE_DEVICES, OLLAMA_GPU=true) so it auto-detects Replit’s available GPU. If no GPU is detected, gracefully fall back to CPU and show a warning: “Upgrade to paid Replit plan for 5–10× faster simulations.”
+- Set up a persistent Replit Deployment (reserved VM) so the app is always-on and “deploy-and-forget.”
+
+**Tech Stack & Setup Details:**
+- Frontend: Next.js 15 + Tailwind + shadcn/ui (modern, clean, professional).
+- Backend: Python with FastAPI (or Flask) — handle file uploads, model inference, swarm, and autoresearch.
+- Database: Replit DB or Postgres for user data and simulation history.
+- Install & run MiroFish-Offline, TRIBE v2, and autoresearch directly from their GitHub repos (use git clone or requirements.txt / Docker if needed inside the Repl).
+- All models run locally/offline-first where possible (Ollama + Neo4j for MiroFish).
+- Include a “Live Demo” mode with sample ads so visitors can try it instantly.
+
+**Deliverables:**
+- Build the full app from scratch.
+- Make it beautiful and fast.
+- After building, deploy it automatically using Replit Deployments and give me the live public URL.
+- Add comments everywhere explaining how to swap in full GPU, scale swarms, or connect real payment webhooks.
+- If any hardware limitation appears (e.g., GPU not available on free tier), clearly document the paid upgrade path in the app and README.
+
+Start building now. Use Replit Agent’s full capabilities (Plan mode if available). Surprise me with a polished, working MVP that matches the exact vision above. When done, reply with the live URL and any next-step recommendations.
