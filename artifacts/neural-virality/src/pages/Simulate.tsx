@@ -86,9 +86,11 @@ export default function Simulate() {
       setSimulationId(simRes.simulationId);
       setShouldPoll(true);
 
-    } catch (err: any) {
+    } catch (err: unknown) {
       setStep("input");
-      if (err?.code === "LIMIT_REACHED") {
+      const message = err instanceof Error ? err.message : "Failed to start simulation";
+      const code = (err as Record<string, unknown>)?.code;
+      if (code === "LIMIT_REACHED") {
         toast({
           title: "Limit Reached",
           description: "You've used all free simulations this month.",
@@ -97,7 +99,7 @@ export default function Simulate() {
       } else {
         toast({
           title: "Error",
-          description: err?.message || "Failed to start simulation",
+          description: message,
           variant: "destructive"
         });
       }

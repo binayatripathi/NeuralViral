@@ -13,6 +13,17 @@ router.get("/healthz", (_req, res) => {
 // Auth routes (login, callback, logout, user) — all prefixed with /auth
 router.use("/auth", authRouter);
 
+// Mobile-auth routes at the path the OpenAPI spec defines (/mobile-auth/*)
+// authRouter handles them at /mobile-auth/* internally, so we forward here too
+router.post("/mobile-auth/token-exchange", (req: Request, res: Response) => {
+  req.url = "/mobile-auth/token-exchange";
+  authRouter(req, res, () => res.status(404).json({ error: "Not found" }));
+});
+router.post("/mobile-auth/logout", (req: Request, res: Response) => {
+  req.url = "/mobile-auth/logout";
+  authRouter(req, res, () => res.status(404).json({ error: "Not found" }));
+});
+
 // Stripe routes — primary prefix is /stripe
 router.use("/stripe", stripeRouter);
 

@@ -5,6 +5,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { validatePublicUrl } from "../lib/urlValidator";
+import { generateAIViralityAnalysis } from "../lib/ai-virality-analysis";
 
 export const simulateRouter = Router();
 
@@ -399,7 +400,10 @@ async function runSimulationPipeline(
     if (process.env.MODAL_TOKEN_ID && upload) {
       result = await callModalServices(upload);
     } else {
-      result = generateDemoResult(upload?.contentType ?? "image");
+      result = await generateAIViralityAnalysis(
+        upload?.contentType ?? "image",
+        upload?.url,
+      ) as unknown as Record<string, unknown>;
     }
 
     await db

@@ -37,10 +37,10 @@ export default function Pricing() {
       if (res.url) {
         window.location.href = res.url;
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: "Checkout Error",
-        description: err.message || "Failed to start checkout",
+        description: err instanceof Error ? err.message : "Failed to start checkout",
         variant: "destructive"
       });
       setLoadingPriceId(null);

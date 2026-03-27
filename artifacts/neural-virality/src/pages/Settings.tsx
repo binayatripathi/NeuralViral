@@ -84,7 +84,9 @@ export default function Settings() {
                     <span className="font-bold text-white text-lg">Pro Tier Active</span>
                   </div>
                   <p className="text-sm text-primary/80">
-                    Your subscription renews on {format(new Date((subData.subscription as any).current_period_end * 1000), 'MMM d, yyyy')}.
+                    {typeof subData.subscription?.['current_period_end'] === 'number' && (
+                      <>Your subscription renews on {format(new Date(subData.subscription['current_period_end'] * 1000), 'MMM d, yyyy')}.</>
+                    )}
                   </p>
                 </div>
               </div>

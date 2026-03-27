@@ -1,34 +1,67 @@
-import React from "react";
+import React, { useState } from "react";
 import { useParams, Link } from "wouter";
-import { 
+import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
-import { ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Copy, MessageSquare, Target } from "lucide-react";
+import { ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target, Download, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Gauge } from "@/components/ui/Gauge";
 import { useGetSimulation } from "@/hooks/use-api-facade";
+import { useToast } from "@/hooks/use-toast";
 import { motion, type Variants } from "framer-motion";
+
+const BRAIN_CATEGORY_COLORS: Record<string, string> = {
+  visual: "#818cf8",
+  auditory: "#34d399",
+  emotional: "#fb7185",
+  memory: "#fbbf24",
+  attention: "#38bdf8",
+  reward: "#a78bfa",
+  default: "#94a3b8",
+};
 
 export default function Result() {
   const params = useParams();
   const { data, isLoading, error } = useGetSimulation(params.id || "");
+  const { toast } = useToast();
+  const [copied, setCopied] = useState(false);
+
+  const handleShare = async () => {
+    const url = window.location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      toast({ title: "Link copied!", description: "Share this URL to let others view the report." });
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast({ title: "Copy failed", description: "Please copy the URL from the address bar.", variant: "destructive" });
+    }
+  };
+
+  const handleDownloadPDF = () => {
+    window.print();
+  };
 
   if (isLoading) {
-    return <div className="flex-1 flex items-center justify-center min-h-[50vh]">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
-    </div>;
+    return (
+      <div className="flex-1 flex items-center justify-center min-h-[50vh]">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
+      </div>
+    );
   }
 
   if (error || !data || !data.result) {
-    return <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[50vh]">
-      <h2 className="text-2xl font-bold mb-4 text-white">Result Not Found</h2>
-      <p className="text-muted-foreground mb-6">Could not load simulation results. It may have failed or expired.</p>
-      <Link href="/dashboard"><Button>Back to Dashboard</Button></Link>
-    </div>;
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[50vh]">
+        <h2 className="text-2xl font-bold mb-4 text-white">Result Not Found</h2>
+        <p className="text-muted-foreground mb-6">Could not load simulation results. It may have failed or expired.</p>
+        <Link href="/dashboard"><Button>Back to Dashboard</Button></Link>
+      </div>
+    );
   }
 
   const res = data.result;
@@ -47,24 +80,53 @@ export default function Result() {
     },
   };
 
+  const brainBarData = res.brainRegions.map((r) => ({
+    name: r.name.length > 12 ? r.name.slice(0, 11) + "…" : r.name,
+    fullName: r.name,
+    score: Math.round(r.score),
+    category: r.category,
+  }));
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
-      <div className="mb-8 flex items-center justify-between">
+      <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
         <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
           <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
         </Link>
-        <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
-          {data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}
-        </Badge>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
+            {data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}
+          </Badge>
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-white/20 text-white hover:bg-white/10 gap-1.5 print:hidden"
+            onClick={handleShare}
+          >
+            {copied ? <Check className="w-4 h-4 text-green-400" /> : <Share2 className="w-4 h-4" />}
+            {copied ? "Copied!" : "Share Report"}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-white/20 text-white hover:bg-white/10 gap-1.5 print:hidden"
+            onClick={handleDownloadPDF}
+          >
+            <Download className="w-4 h-4" />
+            Export PDF
+          </Button>
+        </div>
       </div>
 
       <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
-        
+
         {/* Top Row: Score & Key Metrics */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <motion.div variants={itemVariants} className="col-span-1">
             <Card className="h-full border-white/10 bg-white/5 backdrop-blur-sm overflow-hidden relative">
-              {isHighViral && <div className="absolute top-0 right-0 w-full h-full bg-gradient-to-br from-primary/10 via-transparent to-accent/10 opacity-50 pointer-events-none" />}
+              {isHighViral && (
+                <div className="absolute top-0 right-0 w-full h-full bg-gradient-to-br from-primary/10 via-transparent to-accent/10 opacity-50 pointer-events-none" />
+              )}
               <CardHeader className="text-center pb-2 relative z-10">
                 <CardTitle className="text-white">Neural Virality Score</CardTitle>
                 <CardDescription>Predicted overall performance</CardDescription>
@@ -85,7 +147,7 @@ export default function Result() {
             </Card>
             <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
               <CardContent className="p-6">
-                <ShareIcon className="w-6 h-6 text-green-400 mb-4" />
+                <Share2 className="w-6 h-6 text-green-400 mb-4" />
                 <p className="text-sm font-medium text-muted-foreground mb-1">Share Probability</p>
                 <p className="text-3xl font-bold text-white">{(res.shareProbability * 100).toFixed(0)}%</p>
               </CardContent>
@@ -107,50 +169,89 @@ export default function Result() {
           </motion.div>
         </div>
 
-        {/* Middle Row: Radar & Swarm */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <motion.div variants={itemVariants}>
-            <Card className="h-full border-white/10 bg-white/5">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Brain className="w-5 h-5 text-primary" />
-                  Brain Region Activation
-                </CardTitle>
-                <CardDescription>TRIBE v2 Neural Pattern Encodings</CardDescription>
-              </CardHeader>
-              <CardContent className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <RadarChart outerRadius="70%" data={res.brainRegions}>
-                    <PolarGrid stroke="rgba(255,255,255,0.1)" />
-                    <PolarAngleAxis dataKey="name" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} />
-                    <Radar 
-                      name="Activation" 
-                      dataKey="score" 
-                      stroke="hsl(var(--primary))" 
-                      strokeWidth={2}
-                      fill="hsl(var(--primary))" 
-                      fillOpacity={0.4} 
-                    />
-                    <RechartsTooltip 
-                      contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'rgba(255,255,255,0.1)', borderRadius: '8px' }}
-                      itemStyle={{ color: 'white' }}
-                    />
-                  </RadarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-          </motion.div>
+        {/* Brain Region Heatmap */}
+        <motion.div variants={itemVariants}>
+          <Card className="border-white/10 bg-white/5">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Brain className="w-5 h-5 text-primary" />
+                Cortical Activation Heatmap
+              </CardTitle>
+              <CardDescription>TRIBE v2 fMRI-encoded brain region activations — color-coded by functional network</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="h-[280px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={brainBarData} layout="vertical" margin={{ left: 8, right: 20, top: 4, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" horizontal={false} />
+                      <XAxis type="number" domain={[0, 100]} tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} tickLine={false} axisLine={false} />
+                      <YAxis type="category" dataKey="name" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} tickLine={false} axisLine={false} width={80} />
+                      <RechartsTooltip
+                        contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "rgba(255,255,255,0.1)", borderRadius: "8px" }}
+                        itemStyle={{ color: "white" }}
+                        formatter={(value: number, _name: string, entry: { payload: { fullName: string; category: string } }) => [
+                          `${value}/100`,
+                          `${entry.payload.fullName} (${entry.payload.category})`,
+                        ]}
+                      />
+                      <Bar dataKey="score" radius={[0, 4, 4, 0]}>
+                        {brainBarData.map((entry, index) => (
+                          <Cell
+                            key={index}
+                            fill={BRAIN_CATEGORY_COLORS[entry.category] ?? BRAIN_CATEGORY_COLORS.default}
+                            fillOpacity={0.85}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="h-[280px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <RadarChart outerRadius="70%" data={res.brainRegions}>
+                      <PolarGrid stroke="rgba(255,255,255,0.1)" />
+                      <PolarAngleAxis dataKey="name" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} />
+                      <Radar
+                        name="Activation"
+                        dataKey="score"
+                        stroke="hsl(var(--primary))"
+                        strokeWidth={2}
+                        fill="hsl(var(--primary))"
+                        fillOpacity={0.4}
+                      />
+                      <RechartsTooltip
+                        contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "rgba(255,255,255,0.1)", borderRadius: "8px" }}
+                        itemStyle={{ color: "white" }}
+                      />
+                    </RadarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-3">
+                {Object.entries(BRAIN_CATEGORY_COLORS).filter(([k]) => k !== "default").map(([cat, color]) => (
+                  <span key={cat} className="flex items-center gap-1.5 text-xs text-muted-foreground capitalize">
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
+                    {cat}
+                  </span>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
 
-          <motion.div variants={itemVariants}>
-            <Card className="h-full border-white/10 bg-white/5">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Users className="w-5 h-5 text-accent" />
-                  MiroFish Swarm Reactions
-                </CardTitle>
-                <CardDescription>Simulated organic audience engagement</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
+        {/* Middle Row: Swarm Personas */}
+        <motion.div variants={itemVariants}>
+          <Card className="border-white/10 bg-white/5">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Users className="w-5 h-5 text-accent" />
+                MiroFish Swarm Reactions
+              </CardTitle>
+              <CardDescription>Simulated organic audience engagement across {res.swarmPersonas.length} AI personas</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {res.swarmPersonas.map((p, i) => (
                   <div key={i} className="bg-black/30 border border-white/5 p-4 rounded-xl">
                     <div className="flex justify-between items-start mb-2">
@@ -160,7 +261,7 @@ export default function Result() {
                         </h4>
                         <p className="text-xs text-accent mt-0.5">{p.archetype}</p>
                       </div>
-                      <div className="text-right">
+                      <div className="text-right shrink-0 ml-2">
                         <span className="text-xs font-bold text-white">{(p.shareProb * 100).toFixed(0)}%</span>
                         <span className="text-[10px] text-muted-foreground block">Share Prob</span>
                       </div>
@@ -169,10 +270,10 @@ export default function Result() {
                     <Progress value={p.shareProb * 100} className="h-1 mt-3 bg-white/10 [&>div]:bg-accent" />
                   </div>
                 ))}
-              </CardContent>
-            </Card>
-          </motion.div>
-        </div>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
 
         {/* Bottom Row: AutoResearch Variants */}
         <motion.div variants={itemVariants}>
@@ -187,9 +288,9 @@ export default function Result() {
             <CardContent>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {res.contentVariants.map((variant, i) => (
-                  <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl group hover:border-yellow-400/50 transition-all">
+                  <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
                     <div className="absolute top-4 right-4 bg-yellow-400/10 text-yellow-400 text-xs font-bold px-2 py-1 rounded">
-                      Expected: {variant.score.toFixed(0)}
+                      Score: {variant.score.toFixed(0)}
                     </div>
                     <h4 className="font-bold text-white mb-2 pr-20">{variant.description}</h4>
                     <ul className="space-y-2 mt-4">
@@ -208,29 +309,5 @@ export default function Result() {
         </motion.div>
       </motion.div>
     </div>
-  );
-}
-
-// Custom icon since lucide doesn't have a direct Share2 that looks solid
-function ShareIcon(props: any) {
-  return (
-    <svg
-      {...props}
-      xmlns="http://www.w3.org/2000/svg"
-      width="24"
-      height="24"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <circle cx="18" cy="5" r="3" />
-      <circle cx="6" cy="12" r="3" />
-      <circle cx="18" cy="19" r="3" />
-      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
-    </svg>
   );
 }
