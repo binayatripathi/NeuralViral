@@ -6,6 +6,18 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter }
 import { useGetProductsWithPrices, useCreateCheckoutSession } from "@/hooks/use-api-facade";
 import { useToast } from "@/hooks/use-toast";
 
+interface StripePrice {
+  id: string;
+  unit_amount: number;
+  currency: string;
+}
+interface StripeProduct {
+  id: string;
+  name: string;
+  description: string;
+  prices: StripePrice[];
+}
+
 export default function Pricing() {
   const { isAuthenticated, login } = useAuth();
   const { data: productsData, isLoading } = useGetProductsWithPrices();
@@ -35,7 +47,7 @@ export default function Pricing() {
     }
   };
 
-  const proProduct = productsData?.data?.[0]; // Assuming only one Pro product is returned
+  const proProduct = (productsData?.data as StripeProduct[] | undefined)?.[0];
   const proPrice = proProduct?.prices?.[0];
 
   return (

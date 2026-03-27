@@ -33,9 +33,10 @@ export default function Simulate() {
 
   const { data: statusData } = useGetSimulationStatus(simulationId || "", {
     query: {
+      queryKey: ["simulationStatus", simulationId || ""],
       enabled: shouldPoll && !!simulationId,
       refetchInterval: shouldPoll ? 2000 : false,
-    }
+    },
   });
 
   useEffect(() => {

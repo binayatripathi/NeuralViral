@@ -11,7 +11,7 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Gauge } from "@/components/ui/Gauge";
 import { useGetSimulation } from "@/hooks/use-api-facade";
-import { motion } from "framer-motion";
+import { motion, type Variants } from "framer-motion";
 
 export default function Result() {
   const params = useParams();
@@ -34,13 +34,17 @@ export default function Result() {
   const res = data.result;
   const isHighViral = res.neuralViralityScore >= 80;
 
-  const containerVariants = {
+  const containerVariants: Variants = {
     hidden: { opacity: 0 },
-    visible: { opacity: 1, transition: { staggerChildren: 0.1 } }
+    visible: { opacity: 1, transition: { staggerChildren: 0.1 } },
   };
-  const itemVariants = {
+  const itemVariants: Variants = {
     hidden: { y: 20, opacity: 0 },
-    visible: { y: 0, opacity: 1, transition: { type: "spring", stiffness: 100 } }
+    visible: {
+      y: 0,
+      opacity: 1,
+      transition: { type: "spring" as const, stiffness: 100 },
+    },
   };
 
   return (
