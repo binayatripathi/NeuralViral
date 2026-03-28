@@ -137,6 +137,12 @@ export interface SimulationResult {
   shareProbability: number;
   sentimentScore: number;
   contentVariants: ContentVariant[];
+  /** Number of cortical surface vertices from TRIBE v2 GPU prediction (when available) */
+  numVertices?: number | null;
+  /** Per-vertex cortical activation values normalized to [0,1] (when GPU inference ran) */
+  corticalVertices?: number[] | null;
+  /** 24-hour viral cascade timeline from MiroFish swarm simulation */
+  cascadeTimeline?: Array<{ hour: number; shares: number; reach: number }> | null;
   inferenceMode?: SimulationResultInferenceMode;
   tribeRawOutput: SimulationResultTribeRawOutput;
   miroFishRawOutput: SimulationResultMiroFishRawOutput;
