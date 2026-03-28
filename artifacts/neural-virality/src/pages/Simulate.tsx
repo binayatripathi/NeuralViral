@@ -12,6 +12,18 @@ import { cn } from "@/lib/utils";
 import { useUploadContent, useRunSimulation, useGetGpuStatus } from "@/hooks/use-api-facade";
 import { useToast } from "@/hooks/use-toast";
 
+function detectUrlContentType(url: string): "image" | "video" | "audio" | "text" {
+  const lower = url.toLowerCase();
+  if (/tiktok\.com|youtube\.com|youtu\.be|vimeo\.com|instagram\.com\/reel|twitter\.com\/.*\/video/.test(lower)) {
+    return "video";
+  }
+  if (/\.(mp4|mov|avi|webm|mkv)(\?|$)/.test(lower)) return "video";
+  if (/\.(mp3|wav|ogg|flac|aac)(\?|$)/.test(lower)) return "audio";
+  if (/\.(jpg|jpeg|png|gif|webp|svg|bmp)(\?|$)/.test(lower)) return "image";
+  if (/\.(txt|md|pdf|docx?)(\?|$)/.test(lower)) return "text";
+  return "image";
+}
+
 interface SseEvent {
   status?: string;
   progress?: number;
@@ -153,7 +165,8 @@ export default function Simulate() {
         const res = await uploadMutation.mutateAsync({ data: { file, contentType: ctype }});
         uploadId = res.uploadId;
       } else {
-        const res = await uploadMutation.mutateAsync({ data: { url, contentType: "url" }});
+        const urlContentType = detectUrlContentType(url);
+        const res = await uploadMutation.mutateAsync({ data: { url, contentType: urlContentType }});
         uploadId = res.uploadId;
       }
 

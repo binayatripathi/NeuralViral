@@ -58,9 +58,13 @@ simulateRouter.post(
       const rawContentType = (req.body.contentType as string) || "image";
       const validContentTypes = ["image", "video", "audio", "text"] as const;
       type ContentTypeEnum = typeof validContentTypes[number];
-      const contentType: ContentTypeEnum = (validContentTypes as readonly string[]).includes(rawContentType)
-        ? rawContentType as ContentTypeEnum
-        : "image";
+      if (!(validContentTypes as readonly string[]).includes(rawContentType)) {
+        res.status(400).json({
+          error: `Invalid contentType "${rawContentType}". Must be one of: ${validContentTypes.join(", ")}.`,
+        });
+        return;
+      }
+      const contentType = rawContentType as ContentTypeEnum;
       const rawUrl = req.body.url as string | undefined;
 
       // SSRF protection: validate URL with DNS resolution to block CNAME tricks
@@ -240,42 +244,6 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
   }
 });
 
-// Poll status — IDOR: only owner or demo sims
-simulateRouter.get(
-  "/simulations/:id/status",
-  async (req: Request, res: Response) => {
-    try {
-      const simId = String(req.params.id);
-      const [sim] = await db
-        .select()
-        .from(simulationsTable)
-        .where(eq(simulationsTable.id, simId));
-
-      if (!sim) {
-        res.status(404).json({ error: "Simulation not found" });
-        return;
-      }
-
-      // Ownership check: demo sims are public; otherwise must own it
-      const isDemo = sim.isDemo === "true";
-      if (!isDemo && sim.userId !== (req.user?.id ?? null)) {
-        res.status(403).json({ error: "Forbidden" });
-        return;
-      }
-
-      res.json({
-        simulationId: sim.id,
-        status: sim.status,
-        progress: sim.progress ?? 0,
-        currentStep: sim.currentStep ?? null,
-        error: sim.errorMessage ?? null,
-      });
-    } catch (err) {
-      console.error("Status error:", err);
-      res.status(500).json({ error: "Failed to get status" });
-    }
-  },
-);
 
 // Get simulation details — IDOR protection
 simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {

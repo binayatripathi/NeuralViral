@@ -15,29 +15,18 @@ router.get("/healthz", (_req, res) => {
 // Auth routes (login, callback, logout, user) — all prefixed with /auth
 router.use("/auth", authRouter);
 
-// Mobile-auth routes at the path the OpenAPI spec defines (/mobile-auth/*)
-// authRouter handles them at /mobile-auth/* internally, so we forward here too
-router.post("/mobile-auth/token-exchange", (req: Request, res: Response) => {
-  req.url = "/mobile-auth/token-exchange";
-  authRouter(req, res, () => res.status(404).json({ error: "Not found" }));
-});
-router.post("/mobile-auth/logout", (req: Request, res: Response) => {
-  req.url = "/mobile-auth/logout";
-  authRouter(req, res, () => res.status(404).json({ error: "Not found" }));
+// Mobile-auth routes: authRouter internally handles /mobile-auth/* paths.
+// Mount at "/" so /mobile-auth/token-exchange and /mobile-auth/logout resolve correctly.
+router.use("/mobile-auth", (req, res, next) => {
+  req.url = "/mobile-auth" + req.url;
+  authRouter(req, res, next);
 });
 
-// Stripe routes — primary prefix is /stripe
+// Stripe routes — also at /stripe for primary access
 router.use("/stripe", stripeRouter);
-
-// Stripe route aliases for backwards compatibility (/checkout, /subscription)
-router.post("/checkout", (req: Request, res: Response) => {
-  req.url = "/checkout";
-  stripeRouter(req, res, () => res.status(404).json({ error: "Not found" }));
-});
-router.get("/subscription", (req: Request, res: Response) => {
-  req.url = "/subscription";
-  stripeRouter(req, res, () => res.status(404).json({ error: "Not found" }));
-});
+// Checkout and subscription aliases mount the stripe router at root so
+// paths like /checkout and /subscription match its handlers directly.
+router.use("/", stripeRouter);
 
 // Simulation routes (upload, simulate, simulations, usage)
 router.use("/", simulateRouter);

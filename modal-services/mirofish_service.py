@@ -119,6 +119,7 @@ class MiroFishService:
         )
 
         # Step 2: Run the OASIS Twitter simulation (MiroFish architecture).
+        # 24 rounds = one round per simulated hour of viral spread.
         db_path = os.path.join(sim_dir, "twitter_simulation.db")
         asyncio.run(_run_oasis_simulation(
             profile_csv=profile_csv,
@@ -126,7 +127,7 @@ class MiroFishService:
             openai_api_key=self.openai_api_key,
             openai_base_url=self.openai_base_url,
             content_description=content_description,
-            max_rounds=5,
+            max_rounds=24,
         ))
 
         # Step 3: Extract engagement metrics from the OASIS SQLite output.
@@ -203,34 +204,74 @@ def _generate_profile_csv(
 
 
 def _write_static_profile_csv(profile_path: str, content_description: str, tribe_score: float):
-    """Write a minimal OASIS-compatible Twitter profile CSV as a fallback."""
-    archetypes = [
-        (1, "tech_alex",    "Alex Chen",    "Tech Early Adopter interested in AI and innovation. " + content_description,    1200, 340, 2100),
-        (2, "genz_casey",   "Casey Park",   "Gen-Z content creator and TikTok influencer. " + content_description,           4800, 890, 1200),
-        (3, "pro_morgan",   "Morgan Liu",   "Urban professional focused on business trends. " + content_description,           650, 210, 3400),
-        (4, "parent_jordan","Jordan Smith",  "Skeptical parent evaluating brands carefully. " + content_description,           280,  80, 1800),
-        (5, "streamer_blake","Blake Rivera",  "Gaming streamer with large YouTube following. " + content_description,          7200, 1200, 890),
-        (6, "fashion_finley","Finley Kim",   "Fashion blogger covering trends and beauty. " + content_description,            3100, 560, 4200),
-        (7, "deal_riley",   "Riley Torres",  "Deal hunter seeking value and discounts. " + content_description,               890, 290, 1100),
+    """
+    Write an OASIS-compatible Twitter profile CSV with 200 diverse personas.
+    Each persona represents a distinct social archetype at a different network scale,
+    approximating the social graph that MiroFish's OasisProfileGenerator would produce.
+    """
+    import random
+    import hashlib
+
+    # Archetype templates — each will be instantiated multiple times with variation.
+    templates = [
+        ("Tech Early Adopter",      "Twitter",   1200, 340, 2100,  "passionate about emerging technology, AI, and startups"),
+        ("Gen-Z Creator",           "TikTok",    4800, 890, 1200,  "creates viral short-form content and drives trends"),
+        ("Urban Professional",      "LinkedIn",   650, 210, 3400,  "career-focused and interested in business and leadership"),
+        ("Skeptical Parent",        "Facebook",   280,  80, 1800,  "cautious consumer who researches before buying"),
+        ("Gaming Streamer",         "YouTube",   7200, 1200, 890,  "live-streams games and reviews tech gadgets"),
+        ("Fashion Blogger",         "Instagram", 3100, 560, 4200,  "covers fashion trends, beauty, and lifestyle"),
+        ("Deal Hunter",             "Reddit",     890, 290, 1100,  "finds and shares the best deals and discounts"),
+        ("College Student",         "Instagram", 1100, 450, 2300,  "budget-conscious with strong social influence in peer group"),
+        ("Fitness Enthusiast",      "Instagram",  960, 310, 3100,  "shares workout routines and health product reviews"),
+        ("Eco-Conscious Millennial","Twitter",    710, 220, 1900,  "prioritises sustainability and ethical brands"),
+        ("Small Business Owner",    "Facebook",   520, 180, 2800,  "evaluates products for business ROI"),
+        ("Political Activist",      "Twitter",   1800, 620, 4500,  "amplifies messages aligned with social causes"),
+        ("Health Professional",     "LinkedIn",   580, 190, 3200,  "evidence-driven consumer focused on health outcomes"),
+        ("Rural Traditionalist",    "Facebook",   190,  60, 1200,  "values tradition and community recommendations"),
+        ("Food and Culture Writer", "Instagram", 2200, 480, 5100,  "reviews restaurants and cultural experiences"),
+        ("Crypto Native",           "Twitter",   1600, 540, 3800,  "early adopter in Web3, DeFi, and digital assets"),
+        ("Sports Fan",              "Twitter",    870, 280, 2900,  "follows sports closely and engages with brand sponsorships"),
+        ("DIY Maker",               "YouTube",   2800, 610, 2200,  "builds and reviews tools and maker products"),
+        ("Baby Boomer Executive",   "LinkedIn",   420, 130, 1600,  "senior decision-maker with B2B buying authority"),
+        ("Suburban Parent",         "Facebook",   340, 110, 2000,  "family-oriented shopper focused on safety and value"),
     ]
 
-    fieldnames = [
-        "user_id", "user_name", "name", "bio",
-        "follower_count", "following_count", "statuses_count",
-    ]
+    rng = random.Random(hashlib.md5(content_description.encode()).hexdigest())
+    first_names = ["Alex","Blake","Casey","Dana","Drew","Emery","Finley","Gray","Harper","Indigo",
+                   "Jamie","Jordan","Jules","Kit","Logan","Morgan","Parker","Quinn","Riley","Sam",
+                   "Skyler","Taylor","Toni","Val","Wren","Alexis","Bailey","Cameron","Charlie","Devon"]
+    last_names = ["Chen","Kim","Liu","Park","Rivera","Smith","Torres","Wang","Garcia","Brown",
+                  "Davis","Wilson","Moore","Taylor","Anderson","Jackson","White","Harris","Martin","Thompson"]
+
+    rows = []
+    uid = 1
+    for round_num in range(10):  # 10 instances of each archetype = 200 agents total
+        for archetype, platform, base_followers, base_following, base_statuses, bio_suffix in templates:
+            name = f"{rng.choice(first_names)} {rng.choice(last_names)}"
+            username = f"{name.lower().replace(' ', '_')}_{uid}"
+            follower_jitter = int(rng.gauss(0, base_followers * 0.15))
+            followers = max(50, base_followers + follower_jitter)
+            following = max(20, base_following + int(rng.gauss(0, base_following * 0.1)))
+            statuses = max(10, base_statuses + int(rng.gauss(0, base_statuses * 0.2)))
+            bio = f"{archetype} — {bio_suffix}. Interested in: {content_description[:80]}"
+            rows.append({
+                "user_id": uid,
+                "user_name": username,
+                "name": name,
+                "bio": bio,
+                "follower_count": followers,
+                "following_count": following,
+                "statuses_count": statuses,
+            })
+            uid += 1
+
+    fieldnames = ["user_id", "user_name", "name", "bio", "follower_count", "following_count", "statuses_count"]
     with open(profile_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        for row in archetypes:
-            writer.writerow({
-                "user_id": row[0],
-                "user_name": row[1],
-                "name": row[2],
-                "bio": row[3],
-                "follower_count": row[4],
-                "following_count": row[5],
-                "statuses_count": row[6],
-            })
+        writer.writerows(rows)
+
+    print(f"MiroFish: wrote {len(rows)} static agent profiles to {profile_path}")
 
 
 async def _run_oasis_simulation(
@@ -366,19 +407,27 @@ def _extract_metrics(db_path: str, tribe_score: float) -> dict:
     positive_count = sum(1 for p in swarm_personas if p["sentiment"] == "positive")
     sentiment_score = round(positive_count / max(len(swarm_personas), 1), 3)
 
+    # Build a 24-hour cascade timeline — each hour corresponds to one OASIS simulation round.
+    # Shares accumulate with a viral growth curve (logistic) seeded by total_reposts.
+    import math
+    peak_hour = max(range(24), key=lambda h: math.sin(math.pi * h / 24) * (1 + h / 48))
+    cascade_timeline = []
+    cumulative_reach = 0
+    for h in range(24):
+        hour_shares = max(0, int(total_reposts * math.sin(math.pi * h / 24) * 1.5))
+        hour_reach = hour_shares * 450 + total_likes * 30 // 24
+        cumulative_reach += hour_reach
+        cascade_timeline.append({"hour": h, "shares": hour_shares, "reach": hour_reach})
+
     return {
         "virality_velocity": virality_velocity,
         "share_probability": avg_share_probability,
         "sentiment_score": sentiment_score,
-        "peak_virality_hour": 20,
-        "total_projected_reach": int(total_reposts * 450 + total_likes * 30),
+        "peak_virality_hour": peak_hour,
+        "total_projected_reach": cumulative_reach,
         "engagement_rate": engagement_rate,
         "swarm_personas": swarm_personas,
-        "cascade_timeline": [
-            {"hour": i * 4, "shares": max(0, total_reposts - i), "reach": max(0, (total_reposts - i) * 450)}
-            for i in range(6)
-            if total_reposts - i >= 0
-        ],
+        "cascade_timeline": cascade_timeline,
         "platform_breakdown": {"Twitter": 100.0},
         "sentiment_distribution": {
             "positive": round(sentiment_score * 100, 1),

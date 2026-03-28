@@ -10,7 +10,8 @@ export type UploadContentBodyContentType =
   (typeof UploadContentBodyContentType)[keyof typeof UploadContentBodyContentType];
 
 export const UploadContentBodyContentType = {
-  video: "video",
   image: "image",
-  url: "url",
+  video: "video",
+  audio: "audio",
+  text: "text",
 } as const;
