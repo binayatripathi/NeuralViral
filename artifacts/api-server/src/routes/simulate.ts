@@ -420,6 +420,12 @@ async function runSimulationPipeline(
   };
 
   try {
+    const [sim] = await db
+      .select({ isDemo: simulationsTable.isDemo })
+      .from(simulationsTable)
+      .where(eq(simulationsTable.id, simulationId));
+    const isDemo = sim?.isDemo === "true";
+
     const [upload] = await db
       .select()
       .from(uploadsTable)
@@ -431,16 +437,15 @@ async function runSimulationPipeline(
     const contentUrl = upload?.url ?? null;
 
     // Pipeline routing (strict priority order — no silent fallback in production):
-    //   1. MODAL_TOKEN_ID set        → Modal GPU (TRIBE v2 + MiroFish + AutoResearch) — PRODUCTION
-    //   2. AI_INTEGRATIONS_DEV=true  → LLM approximation (dev/staging only, requires explicit opt-in)
-    //   3. DEMO_MODE=true            → Demo data (explicit opt-in, e.g. landing page previews)
-    //   4. none configured           → hard failure
+    //   1. MODAL_TOKEN_ID set AND not a demo simulation → Modal GPU (TRIBE v2 + MiroFish + AutoResearch)
+    //   2. AI_INTEGRATIONS_DEV=true → LLM approximation (dev/staging only, explicit opt-in)
+    //   3. isDemo OR DEMO_MODE=true → demo data (explicit opt-in; demo sims never enter GPU/LLM paths)
+    //   4. none configured → hard failure
     //
-    // The LLM approximation path (AI_INTEGRATIONS_DEV) is intentionally NOT activated by
-    // AI_INTEGRATIONS_OPENAI_BASE_URL alone in production. It requires an explicit dev flag
-    // so that a misconfigured production environment never silently falls back to synthetic outputs.
+    // Demo simulations are always routed to the demo path regardless of MODAL_TOKEN_ID — this
+    // prevents unauthenticated/anonymous users from triggering expensive GPU workloads.
 
-    if (process.env.MODAL_TOKEN_ID && upload) {
+    if (process.env.MODAL_TOKEN_ID && upload && !isDemo) {
       await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
       await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
       await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
@@ -474,7 +479,7 @@ async function runSimulationPipeline(
         miroFishRawOutput: miroFishOutput,
       };
       inferenceMode = "ai-integrations";
-    } else if (process.env.DEMO_MODE === "true") {
+    } else if (isDemo || process.env.DEMO_MODE === "true") {
       await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running demo swarm simulation…");
       await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking demo content variants…");
       const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl);
@@ -483,7 +488,7 @@ async function runSimulationPipeline(
     } else {
       throw new Error(
         "No inference backend configured. " +
-        "Set MODAL_TOKEN_ID (GPU pipeline), AI_INTEGRATIONS_OPENAI_BASE_URL (LLM pipeline), " +
+        "Set MODAL_TOKEN_ID (GPU pipeline), AI_INTEGRATIONS_DEV=true (LLM pipeline), " +
         "or DEMO_MODE=true (demo only). " +
         "See README for deployment configuration."
       );

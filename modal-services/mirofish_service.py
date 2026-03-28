@@ -312,7 +312,6 @@ def _extract_metrics(db_path: str, tribe_score: float) -> dict:
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
 
-    # Count total posts, likes, reposts from OASIS action log.
     cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
     tables = {r[0] for r in cur.fetchall()}
 
@@ -341,9 +340,11 @@ def _extract_metrics(db_path: str, tribe_score: float) -> dict:
     conn.close()
 
     n_agents = max(len(agent_actions), 1)
-    virality_velocity = round(float(total_reposts) / max(total_posts, 1) * (1 + tribe_score / 200), 2)
+    total_posts = max(total_posts, 1)
+
+    virality_velocity = round(float(total_reposts) / total_posts * (1 + tribe_score / 200), 2)
     engagement_rate = round(
-        (total_likes + total_reposts * 3) / max(total_posts * n_agents, 1) * 100, 1
+        (total_likes + total_reposts * 3) / (total_posts * n_agents) * 100, 1
     )
 
     swarm_personas = [
@@ -356,22 +357,33 @@ def _extract_metrics(db_path: str, tribe_score: float) -> dict:
         for agent_id, actions in agent_actions.items()
     ]
 
+    # Aggregate share_probability across swarm for AutoResearch stage dependency.
+    avg_share_probability = round(
+        sum(p["share_probability"] for p in swarm_personas) / max(len(swarm_personas), 1), 3
+    )
+
+    # Single sentiment_score (0.0-1.0) for downstream consumers.
+    positive_count = sum(1 for p in swarm_personas if p["sentiment"] == "positive")
+    sentiment_score = round(positive_count / max(len(swarm_personas), 1), 3)
+
     return {
         "virality_velocity": virality_velocity,
+        "share_probability": avg_share_probability,
+        "sentiment_score": sentiment_score,
         "peak_virality_hour": 20,
         "total_projected_reach": int(total_reposts * 450 + total_likes * 30),
         "engagement_rate": engagement_rate,
         "swarm_personas": swarm_personas,
         "cascade_timeline": [
-            {"hour": i * 4, "shares": max(0, total_reposts - i), "reach": (total_reposts - i) * 450}
+            {"hour": i * 4, "shares": max(0, total_reposts - i), "reach": max(0, (total_reposts - i) * 450)}
             for i in range(6)
             if total_reposts - i >= 0
         ],
         "platform_breakdown": {"Twitter": 100.0},
         "sentiment_distribution": {
-            "positive": 60.0,
-            "neutral": 30.0,
-            "negative": 10.0,
+            "positive": round(sentiment_score * 100, 1),
+            "neutral": round((1.0 - sentiment_score) * 70, 1),
+            "negative": round((1.0 - sentiment_score) * 30, 1),
         },
     }
 
