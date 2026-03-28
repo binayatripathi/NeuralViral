@@ -526,16 +526,16 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     throw new Error(`TRIBE v2 (Modal) failed: ${msg}`);
   }
 
-  // Stage 2: MiroFish-Offline — swarm simulation with TRIBE priors (REQUIRED, SEQUENTIAL)
+  // Stage 2: MiroFish-Offline — swarm simulation with TRIBE score (REQUIRED, SEQUENTIAL)
+  // Service contract (mirofish_service.py web endpoint):
+  //   tribe_score: float — TRIBE neural virality score driving Director agent
+  //   content_type: str, content_description: str, file_b64: str|null, url: str|null
   let mirofishData: Record<string, unknown>;
   const mirofishPayload = {
     ...payload,
-    tribe_priors: {
-      brain_regions: tribeData.brain_regions,
-      attention_score: tribeData.attention_score,
-      reward_activation: tribeData.reward_activation,
-      emotional_valence: tribeData.emotional_valence,
-    },
+    // Pass TRIBE score as the sequential dependency (per mirofish_service.py contract)
+    tribe_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
+    content_description: `${upload.contentType} advertisement`,
   };
   try {
     const mirofishRes = await axios.post(`${baseUrl}-mirofish.modal.run/simulate`, mirofishPayload, { headers, timeout: 60_000 });
@@ -546,10 +546,17 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   }
 
   // Stage 3: AutoResearch — optimization loop with TRIBE+MiroFish context (REQUIRED, SEQUENTIAL)
+  // Service contract (autoresearch_service.py web endpoint):
+  //   neural_score: float, virality_velocity: float, share_probability: float,
+  //   swarm_reactions: list, content_type: str, num_variants: int
+  const swarmReactions = (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? [];
   const autoPayload = {
     content_type: upload.contentType,
-    tribe_output: tribeData,
-    mirofish_output: mirofishData,
+    // Pass MiroFish stage outputs as sequential inputs per autoresearch_service.py contract
+    neural_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
+    virality_velocity: Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? 0.5),
+    share_probability: Number((mirofishData as { share_probability?: number }).share_probability ?? 0.4),
+    swarm_reactions: swarmReactions,
     num_variants: 3,
   };
   let autoData: Record<string, unknown>;

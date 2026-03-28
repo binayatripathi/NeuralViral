@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Gauge } from "@/components/ui/Gauge";
-import { useGetSimulationResult, useRunAutoResearchIteration, useGetUserSubscription } from "@/hooks/use-api-facade";
+import { useGetSimulationResult, useRunAutoResearchIteration, useGetUsage } from "@/hooks/use-api-facade";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useToast } from "@/hooks/use-toast";
 import { motion, type Variants } from "framer-motion";
@@ -32,14 +32,14 @@ export default function Result() {
     : undefined;
   const { data, isLoading, error } = useGetSimulationResult(params.id || "", shareToken ? { token: shareToken } : undefined);
   const { isAuthenticated } = useAuth();
-  const { data: subscriptionData } = useGetUserSubscription();
+  const { data: usageData } = useGetUsage();
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
   const autoResearchMutation = useRunAutoResearchIteration();
 
-  const subObj = subscriptionData?.subscription as { tier?: string } | null | undefined;
-  const isPro = isAuthenticated && subObj?.tier === "pro";
+  // tier comes from /api/usage which reads DB-level user.tier — not raw Stripe subscription
+  const isPro = isAuthenticated && usageData?.tier === "pro";
 
   const handleAutoResearchIterate = async () => {
     if (!params.id) return;

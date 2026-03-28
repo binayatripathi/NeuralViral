@@ -83,7 +83,26 @@ export default function Simulate() {
     maxFiles: 1
   });
 
+  const handleRunDemo = async () => {
+    setStep("simulating");
+    try {
+      // Demo simulations: no upload, server creates placeholder and runs AI-integrations pipeline
+      const simRes = await runMutation.mutateAsync({ data: {} });
+      setSimulationId(simRes.simulationId);
+    } catch (err: unknown) {
+      setStep("input");
+      const message = err instanceof Error ? err.message : "Failed to start demo";
+      toast({ title: "Error", description: message, variant: "destructive" });
+    }
+  };
+
   const handleStart = async () => {
+    // Demo mode with no file/URL: launch demo without upload
+    if (isDemoMode && !file && !url) {
+      await handleRunDemo();
+      return;
+    }
+
     if (inputType === "file" && !file) return;
     if (inputType === "url" && !url) return;
 
@@ -102,7 +121,8 @@ export default function Simulate() {
       }
 
       setStep("simulating");
-      const simRes = await runMutation.mutateAsync({ data: { uploadId, isDemo: isDemoMode }});
+      // Server determines isDemo server-side based on whether uploadId is present
+      const simRes = await runMutation.mutateAsync({ data: { uploadId } });
       setSimulationId(simRes.simulationId);
 
     } catch (err: unknown) {
@@ -131,12 +151,21 @@ export default function Simulate() {
       {isDemoMode && (
         <div className="mb-8 p-4 bg-accent/10 border border-accent/20 rounded-xl flex items-start gap-3">
           <Zap className="w-5 h-5 text-accent shrink-0 mt-0.5" />
-          <div>
+          <div className="flex-1">
             <h3 className="text-white font-medium">Demo Mode Active</h3>
             <p className="text-sm text-accent-foreground/80">
-              Running a simulation without login will yield deterministic demo results. Log in to use real GPU inference for your uploads.
+              Try the analysis engine instantly on a pre-loaded sample ad — no upload required. Log in to analyze your own content with real GPU inference.
             </p>
           </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0 border-accent/40 text-accent hover:bg-accent/10"
+            onClick={handleRunDemo}
+            disabled={step === "simulating" || runMutation.isPending}
+          >
+            Run Demo Analysis
+          </Button>
         </div>
       )}
 
