@@ -116,19 +116,23 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
           mode = "gpu";
           provider = "Modal Labs";
         } else {
-          mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
-          provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
+          // Modal endpoint reachable but unhealthy — report unavailable GPU
+          available = false;
+          mode = "gpu";
+          provider = "Modal Labs (unhealthy)";
         }
       } catch {
-        // Endpoint unreachable (cold start / network) — mode stays demo/ai-integrations
-        mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
-        provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
+        // Endpoint unreachable (cold start / network timeout) — still GPU mode, just offline
+        available = false;
+        mode = "gpu";
+        provider = "Modal Labs (offline/cold-start)";
       }
     }
-  } else if (aiIntegrationsConfigured) {
+  } else if (aiIntegrationsConfigured && process.env.AI_INTEGRATIONS_DEV === "true") {
+    // LLM approximation path — only available when explicitly enabled for dev/staging
     available = true;
     mode = "ai-integrations";
-    provider = "Replit AI Integrations (OpenAI)";
+    provider = "Replit AI Integrations (OpenAI) [dev]";
   } else if (process.env.DEMO_MODE === "true") {
     // Demo mode is only "available" when explicitly opted in via DEMO_MODE=true
     available = true;

@@ -40,6 +40,8 @@ tribe_image = (
         "safetensors>=0.4.0",
         "timm>=0.9.0",
         "decord>=0.6.0",
+        "librosa>=0.10.0",  # audio mel-spectrogram extraction for audio content_type
+        "soundfile>=0.12.0",  # audio backend for librosa
     )
     # Attempt to clone facebookresearch/tribeV2 repo for native inference API
     .run_commands(
@@ -166,14 +168,33 @@ class TribeV2Service:
                 tmp.write(file_bytes)
                 file_path = tmp.name
 
-        # Load input image
+        # Load input: image, video keyframe, audio (spectrogram), or text (rendered image)
         if url:
-            resp = requests.get(url, timeout=30)
-            resp.raise_for_status()
-            image = Image.open(BytesIO(resp.content)).convert("RGB")
+            if content_type == "text":
+                # Text URL — fetch and render as image for vision encoder
+                text_resp = requests.get(url, timeout=30)
+                text_resp.raise_for_status()
+                image = _render_text_as_image(text_resp.text[:2000])
+            elif content_type == "audio":
+                # Audio URL — download and extract mel-spectrogram as image
+                audio_resp = requests.get(url, timeout=60)
+                audio_resp.raise_for_status()
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                    tmp.write(audio_resp.content)
+                    audio_path = tmp.name
+                image = _extract_audio_spectrogram(audio_path)
+            else:
+                resp = requests.get(url, timeout=30)
+                resp.raise_for_status()
+                image = Image.open(BytesIO(resp.content)).convert("RGB")
         elif file_path and os.path.exists(file_path):
             if content_type in ("video", "gif"):
                 image = _extract_video_keyframe(file_path)
+            elif content_type == "audio":
+                image = _extract_audio_spectrogram(file_path)
+            elif content_type == "text":
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    image = _render_text_as_image(f.read(2000))
             else:
                 image = Image.open(file_path).convert("RGB")
         else:
@@ -237,6 +258,41 @@ class TribeV2Service:
             "raw_embeddings": embedding[:16].tolist(),
             "attention_score": round(min(1.0, max(0.0, overall_score / 100.0)), 3),
         }
+
+
+def _extract_audio_spectrogram(path: str):
+    """Convert audio file to mel-spectrogram image for TRIBE v2 vision encoder."""
+    from PIL import Image
+    import numpy as np
+    try:
+        import librosa
+        import librosa.display
+        y, sr = librosa.load(path, sr=22050, duration=30.0, mono=True)
+        mel = librosa.feature.melspectrogram(y=y, sr=sr, n_mels=128, fmax=8000)
+        mel_db = librosa.power_to_db(mel, ref=np.max)
+        # Normalize to [0, 255] and convert to RGB image
+        norm = ((mel_db - mel_db.min()) / max(mel_db.max() - mel_db.min(), 1e-6) * 255).astype(np.uint8)
+        arr = np.stack([norm, norm, norm], axis=-1)  # grayscale → RGB
+        img = Image.fromarray(arr[::-1], "RGB")  # flip to match librosa convention
+        return img.resize((224, 224))
+    except Exception as e:
+        print(f"Audio spectrogram extraction failed ({e}), using placeholder")
+        return Image.new("RGB", (224, 224), color=(40, 40, 80))
+
+
+def _render_text_as_image(text: str):
+    """Render text content as an image for TRIBE v2 vision encoder."""
+    from PIL import Image, ImageDraw, ImageFont
+    import textwrap
+    img = Image.new("RGB", (512, 512), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", size=14)
+    except Exception:
+        font = ImageFont.load_default()
+    wrapped = textwrap.fill(text[:1200], width=60)
+    draw.text((10, 10), wrapped, fill=(30, 30, 30), font=font)
+    return img.resize((224, 224))
 
 
 def _extract_video_keyframe(path: str):

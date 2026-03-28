@@ -93,7 +93,7 @@ paths:
                   type: string
                 contentType:
                   type: string
-                  enum: [video, image, url]
+                  enum: [image, video, audio, text]
       responses:
         "200":
           description: Upload result

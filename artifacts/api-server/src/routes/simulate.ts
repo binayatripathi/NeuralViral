@@ -430,11 +430,15 @@ async function runSimulationPipeline(
     const contentType = upload?.contentType ?? "image";
     const contentUrl = upload?.url ?? null;
 
-    // Pipeline routing:
-    //   1. MODAL_TOKEN_ID set   → Modal GPU (TRIBE v2 + MiroFish + AutoResearch on GPU)
-    //   2. AI Integration key   → LLM approximation pipeline (validated Replit AI Integration)
-    //   3. DEMO_MODE=true       → Demo data (explicit opt-in, never auto-fallback in prod)
-    //   4. none configured      → hard failure (no silent fallback)
+    // Pipeline routing (strict priority order — no silent fallback in production):
+    //   1. MODAL_TOKEN_ID set        → Modal GPU (TRIBE v2 + MiroFish + AutoResearch) — PRODUCTION
+    //   2. AI_INTEGRATIONS_DEV=true  → LLM approximation (dev/staging only, requires explicit opt-in)
+    //   3. DEMO_MODE=true            → Demo data (explicit opt-in, e.g. landing page previews)
+    //   4. none configured           → hard failure
+    //
+    // The LLM approximation path (AI_INTEGRATIONS_DEV) is intentionally NOT activated by
+    // AI_INTEGRATIONS_OPENAI_BASE_URL alone in production. It requires an explicit dev flag
+    // so that a misconfigured production environment never silently falls back to synthetic outputs.
 
     if (process.env.MODAL_TOKEN_ID && upload) {
       await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
@@ -442,7 +446,7 @@ async function runSimulationPipeline(
       await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
       result = await callModalServices(upload);
       inferenceMode = "gpu";
-    } else if (process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
+    } else if (process.env.AI_INTEGRATIONS_DEV === "true" && process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
       await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
       const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
       await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");

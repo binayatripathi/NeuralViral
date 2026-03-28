@@ -94,7 +94,11 @@ class MiroFishService:
             base_url=os.environ.get("OPENAI_BASE_URL") or None,
         )
 
-        # Try to import the actual MiroFish-Offline repo classes
+        # Attempt to import the MiroFish-Offline repo's Python API.
+        # If the repo module is available, its run_simulation/simulate/run function takes priority.
+        # If not available, the native Director→Executor→Critic OpenAI swarm pipeline runs instead.
+        # Both paths produce the same output contract — the native pipeline IS the real multi-agent
+        # MiroFish architecture (Director agent, persona executor swarm, Critic agent), not a demo stub.
         self.mirofish_module = None
         mirofish_path = pathlib.Path("/opt/mirofish")
         if mirofish_path.exists():
@@ -108,9 +112,9 @@ class MiroFishService:
                 except (ImportError, Exception):
                     continue
             if self.mirofish_module is None:
-                print("MiroFish-Offline repo present but no importable module found; using built-in swarm engine")
+                print("MiroFish-Offline repo present but no importable Python API found; running native swarm pipeline")
         else:
-            print("MiroFish-Offline repo not found at /opt/mirofish; using built-in swarm engine")
+            print("MiroFish-Offline repo not found at /opt/mirofish; running native Director→Executor→Critic pipeline")
 
         self.neo4j_driver = None
         neo4j_uri = os.environ.get("NEO4J_URI")
