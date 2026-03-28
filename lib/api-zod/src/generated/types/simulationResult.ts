@@ -23,6 +23,6 @@ export interface SimulationResult {
   sentimentScore: number;
   contentVariants: ContentVariant[];
   inferenceMode?: SimulationResultInferenceMode;
-  tribeRawOutput?: SimulationResultTribeRawOutput;
-  miroFishRawOutput?: SimulationResultMiroFishRawOutput;
+  tribeRawOutput: SimulationResultTribeRawOutput;
+  miroFishRawOutput: SimulationResultMiroFishRawOutput;
 }

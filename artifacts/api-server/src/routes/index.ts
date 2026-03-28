@@ -2,8 +2,8 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { authRouter } from "./auth";
 import { stripeRouter } from "./stripe";
 import { simulateRouter } from "./simulate";
-import { db, simulationsTable, uploadsTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { db, simulationsTable, uploadsTable, type Simulation } from "@workspace/db";
+import { eq, or } from "drizzle-orm";
 
 const router: IRouter = Router();
 
@@ -42,9 +42,14 @@ router.get("/subscription", (req: Request, res: Response) => {
 // Simulation routes (upload, simulate, simulations, usage)
 router.use("/", simulateRouter);
 
-// GET /api/results/:id — public-accessible result endpoint (for sharing)
+// GET /api/results/:id — result endpoint supporting:
+//   1. Owner access (authenticated user owns the simulation)
+//   2. Demo simulations (public, no auth required)
+//   3. Token-based sharing: ?token=<shareToken> (public, no auth required)
 router.get("/results/:id", async (req: Request, res: Response) => {
   const simId = String(req.params.id);
+  const tokenParam = typeof req.query.token === "string" ? req.query.token : null;
+
   const rows = await db
     .select()
     .from(simulationsTable)
@@ -59,8 +64,11 @@ router.get("/results/:id", async (req: Request, res: Response) => {
   const { simulations: sim, uploads: upload } = rows[0];
 
   const isDemo = sim.isDemo === "true";
-  if (!isDemo && sim.userId !== (req.user?.id ?? null)) {
-    res.status(403).json({ error: "Forbidden" });
+  const isOwner = sim.userId === (req.user?.id ?? null) && req.user?.id != null;
+  const hasValidToken = tokenParam != null && tokenParam === sim.shareToken;
+
+  if (!isDemo && !isOwner && !hasValidToken) {
+    res.status(403).json({ error: "Forbidden. Provide a valid share token or log in." });
     return;
   }
 
@@ -71,6 +79,7 @@ router.get("/results/:id", async (req: Request, res: Response) => {
     contentType: upload?.contentType ?? "unknown",
     filename: upload?.filename ?? null,
     url: upload?.url ?? null,
+    shareToken: sim.shareToken ?? null,
     result: sim.result ?? null,
   });
 });

@@ -93,6 +93,7 @@ export const ListSimulationsResponse = zod.object({
       contentType: zod.string(),
       filename: zod.string().nullish(),
       url: zod.string().nullish(),
+      shareToken: zod.string().nullish(),
       result: zod
         .union([
           zod.object({
@@ -129,8 +130,8 @@ export const ListSimulationsResponse = zod.object({
             inferenceMode: zod
               .enum(["gpu", "ai-integrations", "demo"])
               .nullish(),
-            tribeRawOutput: zod.object({}).passthrough().nullish(),
-            miroFishRawOutput: zod.object({}).passthrough().nullish(),
+            tribeRawOutput: zod.object({}).passthrough().nullable(),
+            miroFishRawOutput: zod.object({}).passthrough().nullable(),
           }),
           zod.null(),
         ])
@@ -153,6 +154,7 @@ export const GetSimulationResponse = zod.object({
   contentType: zod.string(),
   filename: zod.string().nullish(),
   url: zod.string().nullish(),
+  shareToken: zod.string().nullish(),
   result: zod
     .union([
       zod.object({
@@ -187,8 +189,8 @@ export const GetSimulationResponse = zod.object({
           }),
         ),
         inferenceMode: zod.enum(["gpu", "ai-integrations", "demo"]).nullish(),
-        tribeRawOutput: zod.object({}).passthrough().nullish(),
-        miroFishRawOutput: zod.object({}).passthrough().nullish(),
+        tribeRawOutput: zod.object({}).passthrough().nullable(),
+        miroFishRawOutput: zod.object({}).passthrough().nullable(),
       }),
       zod.null(),
     ])
@@ -196,10 +198,17 @@ export const GetSimulationResponse = zod.object({
 });
 
 /**
- * @summary Get completed simulation result by ID (public alias for sharing)
+ * @summary Get completed simulation result by ID (supports owner auth, demo, or share token)
  */
 export const GetSimulationResultParams = zod.object({
   id: zod.coerce.string(),
+});
+
+export const GetSimulationResultQueryParams = zod.object({
+  token: zod.coerce
+    .string()
+    .optional()
+    .describe("Share token for public tokenized access"),
 });
 
 export const GetSimulationResultResponse = zod.object({
@@ -209,6 +218,7 @@ export const GetSimulationResultResponse = zod.object({
   contentType: zod.string(),
   filename: zod.string().nullish(),
   url: zod.string().nullish(),
+  shareToken: zod.string().nullish(),
   result: zod
     .union([
       zod.object({
@@ -243,8 +253,8 @@ export const GetSimulationResultResponse = zod.object({
           }),
         ),
         inferenceMode: zod.enum(["gpu", "ai-integrations", "demo"]).nullish(),
-        tribeRawOutput: zod.object({}).passthrough().nullish(),
-        miroFishRawOutput: zod.object({}).passthrough().nullish(),
+        tribeRawOutput: zod.object({}).passthrough().nullable(),
+        miroFishRawOutput: zod.object({}).passthrough().nullable(),
       }),
       zod.null(),
     ])

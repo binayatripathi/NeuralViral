@@ -157,11 +157,17 @@ paths:
     get:
       operationId: getSimulationResult
       tags: [simulations]
-      summary: Get completed simulation result by ID (public alias for sharing)
+      summary: Get completed simulation result by ID (supports owner auth, demo, or share token)
       parameters:
         - name: id
           in: path
           required: true
+          schema:
+            type: string
+        - name: token
+          in: query
+          required: false
+          description: Share token for public tokenized access
           schema:
             type: string
       responses:
@@ -509,6 +515,8 @@ components:
         - shareProbability
         - sentimentScore
         - contentVariants
+        - tribeRawOutput
+        - miroFishRawOutput
 
     SimulationDetail:
       type: object
@@ -525,6 +533,9 @@ components:
           type: string
           nullable: true
         url:
+          type: string
+          nullable: true
+        shareToken:
           type: string
           nullable: true
         result:

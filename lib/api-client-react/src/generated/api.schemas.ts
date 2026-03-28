@@ -136,8 +136,8 @@ export interface SimulationResult {
   sentimentScore: number;
   contentVariants: ContentVariant[];
   inferenceMode?: SimulationResultInferenceMode;
-  tribeRawOutput?: SimulationResultTribeRawOutput;
-  miroFishRawOutput?: SimulationResultMiroFishRawOutput;
+  tribeRawOutput: SimulationResultTribeRawOutput;
+  miroFishRawOutput: SimulationResultMiroFishRawOutput;
 }
 
 export interface SimulationDetail {
@@ -147,6 +147,7 @@ export interface SimulationDetail {
   contentType: string;
   filename?: string | null;
   url?: string | null;
+  shareToken?: string | null;
   result?: SimulationResult | null;
 }
 
@@ -212,4 +213,11 @@ export type UploadContentBody = {
   file?: Blob;
   url?: string;
   contentType?: UploadContentBodyContentType;
+};
+
+export type GetSimulationResultParams = {
+  /**
+   * Share token for public tokenized access
+   */
+  token?: string;
 };

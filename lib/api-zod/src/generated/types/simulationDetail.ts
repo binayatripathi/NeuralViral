@@ -14,5 +14,6 @@ export interface SimulationDetail {
   contentType: string;
   filename?: string | null;
   url?: string | null;
+  shareToken?: string | null;
   result?: SimulationResult | null;
 }

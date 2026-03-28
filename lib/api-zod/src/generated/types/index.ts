@@ -14,6 +14,7 @@ export * from "./createCheckoutResponse";
 export * from "./exchangeMobileAuthorizationCodeBody";
 export * from "./exchangeMobileAuthorizationCodeResponse";
 export * from "./getCurrentAuthUserResponse";
+export * from "./getSimulationResultParams";
 export * from "./gpuStatus";
 export * from "./gpuStatusMode";
 export * from "./healthStatus";

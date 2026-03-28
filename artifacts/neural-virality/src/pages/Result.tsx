@@ -31,11 +31,15 @@ export default function Result() {
   const [copied, setCopied] = useState(false);
 
   const handleShare = async () => {
-    const url = window.location.href;
+    const shareToken = data?.shareToken;
+    const base = window.location.origin + window.location.pathname.replace(/\/results\/.*$/, "");
+    const shareUrl = shareToken
+      ? `${base}/results/${params.id || ""}?token=${shareToken}`
+      : window.location.href;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
-      toast({ title: "Link copied!", description: "Share this URL to let others view the report." });
+      toast({ title: "Link copied!", description: "Share this tokenized URL — anyone with the link can view this report." });
       setTimeout(() => setCopied(false), 2000);
     } catch {
       toast({ title: "Copy failed", description: "Please copy the URL from the address bar.", variant: "destructive" });

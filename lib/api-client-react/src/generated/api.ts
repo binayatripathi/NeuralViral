@@ -22,6 +22,7 @@ import type {
   ExchangeMobileAuthorizationCodeBody,
   ExchangeMobileAuthorizationCodeResponse,
   GetCurrentAuthUserResponse,
+  GetSimulationResultParams,
   GpuStatus,
   HealthStatus,
   ListSimulationsResponse,
@@ -716,24 +717,43 @@ export function useGetSimulation<
 }
 
 /**
- * @summary Get completed simulation result by ID (public alias for sharing)
+ * @summary Get completed simulation result by ID (supports owner auth, demo, or share token)
  */
-export const getGetSimulationResultUrl = (id: string) => {
-  return `/api/results/${id}`;
+export const getGetSimulationResultUrl = (
+  id: string,
+  params?: GetSimulationResultParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/results/${id}?${stringifiedParams}`
+    : `/api/results/${id}`;
 };
 
 export const getSimulationResult = async (
   id: string,
+  params?: GetSimulationResultParams,
   options?: RequestInit,
 ): Promise<SimulationDetail> => {
-  return customFetch<SimulationDetail>(getGetSimulationResultUrl(id), {
+  return customFetch<SimulationDetail>(getGetSimulationResultUrl(id, params), {
     ...options,
     method: "GET",
   });
 };
 
-export const getGetSimulationResultQueryKey = (id: string) => {
-  return [`/api/results/${id}`] as const;
+export const getGetSimulationResultQueryKey = (
+  id: string,
+  params?: GetSimulationResultParams,
+) => {
+  return [`/api/results/${id}`, ...(params ? [params] : [])] as const;
 };
 
 export const getGetSimulationResultQueryOptions = <
@@ -741,6 +761,7 @@ export const getGetSimulationResultQueryOptions = <
   TError = ErrorType<void>,
 >(
   id: string,
+  params?: GetSimulationResultParams,
   options?: {
     query?: UseQueryOptions<
       Awaited<ReturnType<typeof getSimulationResult>>,
@@ -752,11 +773,13 @@ export const getGetSimulationResultQueryOptions = <
 ) => {
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
-  const queryKey = queryOptions?.queryKey ?? getGetSimulationResultQueryKey(id);
+  const queryKey =
+    queryOptions?.queryKey ?? getGetSimulationResultQueryKey(id, params);
 
   const queryFn: QueryFunction<
     Awaited<ReturnType<typeof getSimulationResult>>
-  > = ({ signal }) => getSimulationResult(id, { signal, ...requestOptions });
+  > = ({ signal }) =>
+    getSimulationResult(id, params, { signal, ...requestOptions });
 
   return {
     queryKey,
@@ -776,7 +799,7 @@ export type GetSimulationResultQueryResult = NonNullable<
 export type GetSimulationResultQueryError = ErrorType<void>;
 
 /**
- * @summary Get completed simulation result by ID (public alias for sharing)
+ * @summary Get completed simulation result by ID (supports owner auth, demo, or share token)
  */
 
 export function useGetSimulationResult<
@@ -784,6 +807,7 @@ export function useGetSimulationResult<
   TError = ErrorType<void>,
 >(
   id: string,
+  params?: GetSimulationResultParams,
   options?: {
     query?: UseQueryOptions<
       Awaited<ReturnType<typeof getSimulationResult>>,
@@ -793,7 +817,7 @@ export function useGetSimulationResult<
     request?: SecondParameter<typeof customFetch>;
   },
 ): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getGetSimulationResultQueryOptions(id, options);
+  const queryOptions = getGetSimulationResultQueryOptions(id, params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
