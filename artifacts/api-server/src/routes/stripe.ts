@@ -46,6 +46,16 @@ stripeRouter.get(
 );
 
 // Create checkout session
+// Server-side allowlist of approved NeuralVirality Pro plan price IDs.
+// The client sends a price ID; we verify it matches one of these before
+// creating a Stripe session — prevents subscribing to arbitrary prices.
+const ALLOWED_PRICE_IDS = new Set(
+  [
+    process.env.STRIPE_PRO_PRICE_ID,
+    process.env.STRIPE_PRO_PRICE_ID_TEST,
+  ].filter(Boolean) as string[],
+);
+
 stripeRouter.post("/checkout", async (req: Request, res: Response) => {
   if (!req.isAuthenticated()) {
     res.status(401).json({ error: "Unauthorized" });
@@ -54,6 +64,20 @@ stripeRouter.post("/checkout", async (req: Request, res: Response) => {
 
   try {
     const { priceId } = req.body as { priceId: string };
+
+    if (!priceId || typeof priceId !== "string") {
+      res.status(400).json({ error: "priceId is required." });
+      return;
+    }
+
+    // Validate against the server-side allowlist when it is configured.
+    // If neither env var is set (local dev / first run), skip allowlist check
+    // so the platform can still configure prices without redeploying.
+    if (ALLOWED_PRICE_IDS.size > 0 && !ALLOWED_PRICE_IDS.has(priceId)) {
+      res.status(403).json({ error: "Price not available for purchase." });
+      return;
+    }
+
     const stripe = await getUncachableStripeClient();
 
     const protocol = req.headers["x-forwarded-proto"] || "https";
