@@ -219,4 +219,46 @@ router.get(
   },
 );
 
+// GET /api/simulations/:id/status — polling endpoint for SSE fallback
+// Used by frontend when SSE times out or disconnects before completion.
+// Returns current simulation state in the same shape as SSE events.
+router.get(
+  "/simulations/:id/status",
+  async (req: Request, res: Response) => {
+    const simId = String(req.params.id);
+
+    const { db, simulationsTable } = await import("@workspace/db");
+    const { eq } = await import("drizzle-orm");
+
+    const [sim] = await db
+      .select()
+      .from(simulationsTable)
+      .where(eq(simulationsTable.id, simId));
+
+    if (!sim) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+
+    const isDemo = sim.isDemo === "true";
+    const tokenParam = typeof req.query.token === "string" ? req.query.token : null;
+    const isOwner = sim.userId === (req.user?.id ?? null) && req.user?.id != null;
+    const hasValidToken = tokenParam != null && tokenParam === sim.shareToken;
+
+    if (!isDemo && !isOwner && !hasValidToken) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+
+    res.json({
+      simulationId: sim.id,
+      status: sim.status,
+      progress: sim.progress ?? 0,
+      currentStep: sim.currentStep ?? null,
+      result: sim.status === "completed" ? sim.result : null,
+      error: sim.status === "failed" ? (sim.errorMessage ?? "Unknown error") : null,
+    });
+  },
+);
+
 export default router;

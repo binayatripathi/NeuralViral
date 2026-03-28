@@ -329,6 +329,13 @@ class MiroFishService:
             return max(1, int(mean_share * (tribe_score / 100) * 15))
 
 
+@app.function(image=image, timeout=10)
+@modal.fastapi_endpoint(method="GET")
+def health() -> dict:
+    """Returns service identity and status. Used by /api/gpu-status probe."""
+    return {"service": "mirofish-offline", "status": "ok", "gpu": "a10g"}
+
+
 @app.function(
     image=image,
     secrets=_cls_secrets,

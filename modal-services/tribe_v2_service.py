@@ -359,6 +359,14 @@ def _parse_decoder_outputs(decoder_outputs) -> tuple[list, list]:
     return brain_regions, cortical_vertices
 
 
+# ── Health endpoint — probed by NeuralVirality API to verify GPU availability ─
+@app.function(image=tribe_image, timeout=10)
+@modal.fastapi_endpoint(method="GET")
+def health() -> dict:
+    """Returns service identity and status. Used by /api/gpu-status probe."""
+    return {"service": "tribe-v2", "status": "ok", "gpu": "a10g"}
+
+
 # ── Web endpoint (called by Node.js API server) ─────────────────────────────
 @app.function(
     image=tribe_image,

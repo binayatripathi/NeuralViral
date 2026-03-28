@@ -36,10 +36,41 @@ export default function Simulate() {
   const [simulationId, setSimulationId] = useState<string | null>(null);
   const [sseStatus, setSseStatus] = useState<SseEvent>({});
   const esRef = useRef<EventSource | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const uploadMutation = useUploadContent();
   const runMutation = useRunSimulation();
   const { data: gpuStatus } = useGetGpuStatus({});
+
+  // Poll /simulations/:id/status until terminal state (used as SSE fallback)
+  const startPolling = React.useCallback((simId: string) => {
+    if (pollRef.current) return; // already polling
+    const baseUrl = (import.meta.env.BASE_URL as string).replace(/\/$/, "");
+    pollRef.current = setInterval(async () => {
+      try {
+        const resp = await fetch(`${baseUrl}/api/simulations/${simId}/status`);
+        if (!resp.ok) return;
+        const data: SseEvent = await resp.json() as SseEvent;
+        setSseStatus(data);
+        if (data.status === "completed") {
+          clearInterval(pollRef.current!);
+          pollRef.current = null;
+          setTimeout(() => setLocation(`/results/${simId}`), 800);
+        } else if (data.status === "failed") {
+          clearInterval(pollRef.current!);
+          pollRef.current = null;
+          setStep("input");
+          toast({
+            title: "Simulation Failed",
+            description: data.error ?? "An unknown error occurred",
+            variant: "destructive",
+          });
+        }
+      } catch {
+        // network error — keep polling
+      }
+    }, 3000);
+  }, [setLocation, toast]);
 
   useEffect(() => {
     if (!simulationId || step !== "simulating") return;
@@ -52,9 +83,11 @@ export default function Simulate() {
       setSseStatus(data);
       if (data.status === "completed") {
         es.close();
+        if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
         setTimeout(() => setLocation(`/results/${simulationId}`), 800);
       } else if (data.status === "failed") {
         es.close();
+        if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
         setStep("input");
         toast({
           title: "Simulation Failed",
@@ -65,14 +98,18 @@ export default function Simulate() {
     };
 
     es.onerror = () => {
+      // SSE closed (timeout, network, cold-start) — fall back to polling so
+      // GPU workloads that exceed the 60s SSE window still complete for the user.
       es.close();
+      startPolling(simulationId);
     };
 
     return () => {
       es.close();
       esRef.current = null;
+      if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     };
-  }, [simulationId, step, setLocation, toast]);
+  }, [simulationId, step, setLocation, toast, startPolling]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop: (acceptedFiles) => setFile(acceptedFiles[0]),

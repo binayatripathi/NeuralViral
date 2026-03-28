@@ -227,6 +227,13 @@ def _normalize(raw: dict, neural_score: float, num_variants: int) -> dict:
     }
 
 
+@app.function(image=image, timeout=10)
+@modal.fastapi_endpoint(method="GET")
+def health() -> dict:
+    """Returns service identity and status. Used by /api/gpu-status probe."""
+    return {"service": "autoresearch", "status": "ok", "gpu": "a10g"}
+
+
 @app.function(
     image=image,
     volumes={"/cache": model_cache},
