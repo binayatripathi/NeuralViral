@@ -34,7 +34,10 @@ image = (
     .env({"PYTHONPATH": "/opt/mirofish"})
 )
 
-neo4j_secret = modal.Secret.from_name("neuralvirality-neo4j", required=False)
+try:
+    neo4j_secret = modal.Secret.from_name("neuralvirality-neo4j")
+except Exception:
+    neo4j_secret = None
 
 # 20-persona MiroFish archetype library (graph-memory-first: each holds a social graph node)
 PERSONA_LIBRARY = [
@@ -64,14 +67,15 @@ PERSONA_LIBRARY = [
 PERSONA_BATCHES = [PERSONA_LIBRARY[i:i+5] for i in range(0, len(PERSONA_LIBRARY), 5)]
 
 
+_cls_secrets = [modal.Secret.from_name("neuralvirality-openai")]
+if neo4j_secret is not None:
+    _cls_secrets.append(neo4j_secret)
+
 @app.cls(
     image=image,
-    secrets=[
-        modal.Secret.from_name("neuralvirality-openai"),
-        neo4j_secret,
-    ],
+    secrets=_cls_secrets,
     timeout=600,
-    container_idle_timeout=60,
+    scaledown_window=60,
 )
 class MiroFishService:
     @modal.enter()
@@ -324,13 +328,10 @@ class MiroFishService:
 
 @app.function(
     image=image,
-    secrets=[
-        modal.Secret.from_name("neuralvirality-openai"),
-        neo4j_secret,
-    ],
+    secrets=_cls_secrets,
     timeout=120,
 )
-@modal.web_endpoint(method="POST")
+@modal.fastapi_endpoint(method="POST")
 def simulate(body: dict) -> dict:
     import base64, tempfile
     service = MiroFishService()

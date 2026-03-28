@@ -112,7 +112,7 @@ def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
     volumes={"/cache": model_cache},
     secrets=[modal.Secret.from_name("neuralvirality-openai")],
     timeout=600,
-    container_idle_timeout=60,
+    scaledown_window=60,
 )
 class AutoResearchService:
     @modal.enter()
@@ -233,7 +233,7 @@ def _normalize(raw: dict, neural_score: float, num_variants: int) -> dict:
     secrets=[modal.Secret.from_name("neuralvirality-openai")],
     timeout=120,
 )
-@modal.web_endpoint(method="POST")
+@modal.fastapi_endpoint(method="POST")
 def optimize(body: dict) -> dict:
     service = AutoResearchService()
     return service.optimize.remote(

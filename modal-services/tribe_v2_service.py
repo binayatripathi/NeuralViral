@@ -61,7 +61,7 @@ TRIBE_MODEL_ID = "facebook/tribev2"
     volumes={"/cache": model_cache},
     secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
     timeout=600,
-    container_idle_timeout=60,
+    scaledown_window=60,
 )
 class TribeV2Service:
     @modal.enter()
@@ -349,7 +349,7 @@ def _parse_decoder_outputs(decoder_outputs) -> tuple[list, list]:
     secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
     timeout=120,
 )
-@modal.web_endpoint(method="POST")
+@modal.fastapi_endpoint(method="POST")
 def predict(body: dict) -> dict:
     """
     HTTP entry-point called by NeuralVirality API server.
