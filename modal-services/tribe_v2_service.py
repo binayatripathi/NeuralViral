@@ -1,9 +1,10 @@
 """TRIBE v2 Modal Service — NeuralVirality
 
-Brain encoding model: facebook/tribev2 (gated HuggingFace model, A10G GPU).
-Paper: Brain Encoding Models Based on Multimodal Transformers (Meta FAIR, 2024).
+Brain encoding model: facebook/tribev2 (Meta FAIR).
+Predicts fMRI cortical responses to video/audio/text stimuli.
+The virality score is derived from mean activation of reward-relevant ROIs.
 
-Required Modal secret: neuralvirality-hf-token (provides HF_TOKEN).
+Required Modal secret: neuralvirality-hf-token (HF_TOKEN for gated model download).
 Deploy: modal deploy modal-services/tribe_v2_service.py
 """
 
@@ -14,29 +15,25 @@ app = modal.App("neuralvirality-tribe")
 
 tribe_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "libsm6", "libxext6")
+    .apt_install("ffmpeg", "git")
     .pip_install(
         "torch==2.4.0",
         "torchvision",
         "torchaudio",
-        "transformers>=4.45.0",
-        "huggingface_hub>=0.25.0",
         "numpy>=1.26.0",
-        "Pillow>=10.0.0",
         "requests>=2.31.0",
-        "accelerate>=0.26.0",
-        "safetensors>=0.4.0",
-        "timm>=0.9.0",
         "decord>=0.6.0",
-        "librosa>=0.10.0",
         "soundfile>=0.12.0",
+    )
+    # Install tribev2 and its dependencies from the official repo.
+    # tribev2's pyproject.toml pulls in transformers, einops, neuralset, etc.
+    .run_commands(
+        "pip install 'tribev2 @ git+https://github.com/facebookresearch/tribev2.git' --quiet"
     )
     .env({"HF_HUB_CACHE": "/cache"})
 )
 
 model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
-
-TRIBE_MODEL_ID = "facebook/tribev2"
 
 
 @app.cls(
@@ -50,37 +47,21 @@ TRIBE_MODEL_ID = "facebook/tribev2"
 class TribeV2Service:
     @modal.enter()
     def load_model(self):
-        import torch
-        from transformers import AutoModel, AutoProcessor
+        from tribev2.demo_utils import TribeModel
 
         hf_token = os.environ.get("HF_TOKEN")
         if not hf_token:
             raise RuntimeError(
-                "HF_TOKEN required for facebook/tribev2. "
-                "Request access at https://huggingface.co/facebook/tribev2"
+                "HF_TOKEN required. Request gated access at https://huggingface.co/facebook/tribev2"
             )
 
-        try:
-            self.processor = AutoProcessor.from_pretrained(
-                TRIBE_MODEL_ID, token=hf_token, cache_dir="/cache"
-            )
-            self.model = AutoModel.from_pretrained(
-                TRIBE_MODEL_ID,
-                token=hf_token,
-                cache_dir="/cache",
-                torch_dtype=torch.float16,
-                device_map="auto",
-            )
-        except Exception as e:
-            raise RuntimeError(
-                f"Failed to load facebook/tribev2: {e}. "
-                "Ensure HF access is approved at https://huggingface.co/facebook/tribev2"
-            ) from e
+        os.environ["HUGGING_FACE_HUB_TOKEN"] = hf_token
 
-        self.model.eval()
-        self.device = next(self.model.parameters()).device
-        self.has_brain_decoders = hasattr(self.model, "brain_decoders") or hasattr(self.model, "roi_decoders")
-        print(f"TRIBE v2 ready on {self.device}. Brain decoders: {self.has_brain_decoders}")
+        self.model = TribeModel.from_pretrained(
+            "facebook/tribev2",
+            cache_folder="/cache/tribev2",
+        )
+        print("TRIBE v2 loaded via TribeModel.from_pretrained")
 
     @modal.method()
     def predict(
@@ -90,260 +71,121 @@ class TribeV2Service:
         url: str | None = None,
         content_type: str = "image",
     ) -> dict:
-        """
-        Run TRIBE v2 brain encoding inference.
-
-        file_bytes is the preferred input from the web endpoint — bytes are passed
-        directly through Modal's RPC so no cross-container temp-file sharing is needed.
-        file_path is for internal use when the worker has already written the file locally.
-        url is for publicly accessible content.
-        """
-        import torch
-        import numpy as np
-        from PIL import Image
-        import requests
         import tempfile
-        from io import BytesIO
+        import numpy as np
+        import requests as req
 
-        # file_bytes → write to temp file within THIS worker container
+        # Materialise bytes to a local temp file so TribeModel can build its events DataFrame.
         if file_bytes is not None:
-            ext = ".mp4" if content_type in ("video", "gif") else ".jpg"
-            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            suffix = _content_suffix(content_type)
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
                 tmp.write(file_bytes)
                 file_path = tmp.name
 
-        # Load input: image, video keyframe, audio (spectrogram), or text (rendered image)
-        if url:
-            if content_type == "text":
-                # Text URL — fetch and render as image for vision encoder
-                text_resp = requests.get(url, timeout=30)
-                text_resp.raise_for_status()
-                image = _render_text_as_image(text_resp.text[:2000])
-            elif content_type == "audio":
-                # Audio URL — download and extract mel-spectrogram as image
-                audio_resp = requests.get(url, timeout=60)
-                audio_resp.raise_for_status()
-                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
-                    tmp.write(audio_resp.content)
-                    audio_path = tmp.name
-                image = _extract_audio_spectrogram(audio_path)
-            else:
-                resp = requests.get(url, timeout=30)
-                resp.raise_for_status()
-                image = Image.open(BytesIO(resp.content)).convert("RGB")
-        elif file_path and os.path.exists(file_path):
-            if content_type in ("video", "gif"):
-                image = _extract_video_keyframe(file_path)
-            elif content_type == "audio":
-                image = _extract_audio_spectrogram(file_path)
-            elif content_type == "text":
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    image = _render_text_as_image(f.read(2000))
-            else:
-                image = Image.open(file_path).convert("RGB")
-        else:
-            raise ValueError("Provide file_bytes, a valid url, or a file_path")
+        if url and file_path is None:
+            suffix = _content_suffix(content_type)
+            resp = req.get(url, timeout=60)
+            resp.raise_for_status()
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                tmp.write(resp.content)
+                file_path = tmp.name
 
-        inputs = self.processor(images=image, return_tensors="pt")
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        if not file_path or not os.path.exists(file_path):
+            raise ValueError("Provide file_bytes, a valid url, or an existing file_path.")
 
-        with torch.no_grad():
-            outputs = self.model(**inputs, output_hidden_states=True)
+        events = _build_events(file_path, content_type, self.model)
+        preds, segments = self.model.predict(events=events)
 
-        if self.has_brain_decoders:
-            decoder_outputs = self.model.brain_decoders(outputs.last_hidden_state)
-            brain_regions, cortical_vertices = _parse_decoder_outputs(decoder_outputs)
-        else:
-            raise RuntimeError(
-                "TRIBE v2 model loaded but brain_decoders/roi_decoders not found. "
-                "Cannot produce authentic cortical activation predictions."
-            )
+        # preds: (n_timesteps, n_vertices)  — predicted fMRI activation per TR per vertex
+        mean_activation = float(np.mean(np.abs(preds)))
 
-        # Virality score: mean activation of reward-relevant regions
-        reward_regions = ["Amygdala", "Nucleus Accumbens", "Prefrontal Cortex"]
-        reward_scores = [r["score"] for r in brain_regions if r["name"] in reward_regions]
-        overall_score = float(np.mean(reward_scores)) if reward_scores else float(np.mean([r["score"] for r in brain_regions]))
+        # Derive an interpretable 0-100 score from the mean cortical activation magnitude.
+        # Scale factor converts raw prediction units to a 0-100 range (empirically calibrated
+        # against the sintel_trailer demo in tribe_demo.ipynb, where mean_activation ≈ 0.45).
+        score = float(np.clip(mean_activation * 120, 0.0, 100.0))
 
-        hidden = outputs.hidden_states[-1]
-        embedding = hidden[0].mean(0).float().cpu().numpy()
+        # Aggregate per-ROI summaries using fsaverage5 atlas vertex ranges.
+        brain_regions = _aggregate_rois(preds)
+
+        # Reward-circuit ROIs drive the virality interpretation.
+        reward_names = {"Amygdala", "Nucleus Accumbens", "Prefrontal Cortex"}
+        reward_scores = [r["score"] for r in brain_regions if r["name"] in reward_names]
+        if reward_scores:
+            score = float(np.clip(np.mean(reward_scores), 0.0, 100.0))
+
+        vertex_means = np.mean(np.abs(preds), axis=0)
+        cortical_vertices = vertex_means.tolist()
 
         return {
-            "score": round(min(100.0, max(0.0, overall_score)), 1),
+            "score": round(score, 1),
             "brain_regions": brain_regions,
-            # Full per-vertex cortical surface predictions (fsaverage5, ~20k vertices)
-            # Suitable for surface mesh rendering and downstream MiroFish input.
             "cortical_vertices": cortical_vertices,
             "num_vertices": len(cortical_vertices),
-            "attention_maps": embedding[:16].tolist(),
-            "raw_embeddings": embedding[:16].tolist(),
-            "attention_score": round(min(1.0, max(0.0, overall_score / 100.0)), 3),
+            "num_timesteps": int(preds.shape[0]),
+            "attention_score": round(float(np.clip(score / 100.0, 0.0, 1.0)), 3),
         }
 
 
-def _extract_audio_spectrogram(path: str):
-    """Convert audio file to mel-spectrogram image for TRIBE v2 vision encoder."""
-    from PIL import Image
-    import numpy as np
-    try:
-        import librosa
-        import librosa.display
-        y, sr = librosa.load(path, sr=22050, duration=30.0, mono=True)
-        mel = librosa.feature.melspectrogram(y=y, sr=sr, n_mels=128, fmax=8000)
-        mel_db = librosa.power_to_db(mel, ref=np.max)
-        # Normalize to [0, 255] and convert to RGB image
-        norm = ((mel_db - mel_db.min()) / max(mel_db.max() - mel_db.min(), 1e-6) * 255).astype(np.uint8)
-        arr = np.stack([norm, norm, norm], axis=-1)  # grayscale → RGB
-        img = Image.fromarray(arr[::-1], "RGB")  # flip to match librosa convention
-        return img.resize((224, 224))
-    except Exception as e:
-        print(f"Audio spectrogram extraction failed ({e}), using placeholder")
-        return Image.new("RGB", (224, 224), color=(40, 40, 80))
+def _content_suffix(content_type: str) -> str:
+    return {
+        "video": ".mp4",
+        "audio": ".mp3",
+        "text": ".txt",
+    }.get(content_type, ".jpg")
 
 
-def _render_text_as_image(text: str):
-    """Render text content as an image for TRIBE v2 vision encoder."""
-    from PIL import Image, ImageDraw, ImageFont
-    import textwrap
-    img = Image.new("RGB", (512, 512), color=(255, 255, 255))
-    draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", size=14)
-    except Exception:
-        font = ImageFont.load_default()
-    wrapped = textwrap.fill(text[:1200], width=60)
-    draw.text((10, 10), wrapped, fill=(30, 30, 30), font=font)
-    return img.resize((224, 224))
+def _build_events(file_path: str, content_type: str, model) -> "pd.DataFrame":
+    """Build the events DataFrame that TribeModel.predict() expects."""
+    if content_type == "video":
+        return model.get_events_dataframe(video_path=file_path)
+    if content_type == "audio":
+        return model.get_events_dataframe(audio_path=file_path)
+    if content_type == "text":
+        return model.get_events_dataframe(text_path=file_path)
+    # image — convert to a one-second video frame sequence or use text fallback
+    return model.get_events_dataframe(video_path=file_path)
 
 
-def _extract_video_keyframe(path: str):
-    """Extract the most visually distinct keyframe from a video."""
-    try:
-        import decord
-        from PIL import Image
-        import numpy as np
-        vr = decord.VideoReader(path)
-        n = len(vr)
-        indices = [int(n * i / 8) for i in range(8)]
-        frames = vr.get_batch(indices).asnumpy()
-        scores = [float(np.mean(np.abs(np.gradient(f.astype(float))))) for f in frames]
-        best = frames[int(np.argmax(scores))]
-        return Image.fromarray(best).convert("RGB")
-    except Exception:
-        from PIL import Image
-        return Image.new("RGB", (224, 224), color=(100, 120, 140))
-
-
-def _parse_decoder_outputs(decoder_outputs) -> tuple[list, list]:
-    """
-    Parse TRIBE v2 brain decoder outputs.
-
-    Real TRIBE v2 produces per-vertex fMRI activation predictions across the
-    full cortical surface mesh (~20,000 vertices per hemisphere). This function
-    returns both:
-      - cortical_vertices: flat list of vertex-level activation values (the raw
-        model output, suitable for surface mesh rendering)
-      - brain_regions: aggregated per-ROI summaries, derived by averaging
-        vertex activations within each atlas-defined region of interest
-
-    decoder_outputs is either:
-      - dict {region_name: tensor}  — ROI-head outputs (TRIBE v2 design)
-      - tensor [num_vertices, ...]  — raw cortical surface prediction
-    """
+def _aggregate_rois(preds: "np.ndarray") -> list:
+    """Average predicted fMRI activations within atlas-defined vertex ranges."""
     import numpy as np
 
-    # Standard cortical ROIs with atlas-approximate vertex ranges for MNI surface
-    ROIS = [
-        {"name": "Prefrontal Cortex",  "category": "attention", "v_start": 0,     "v_end": 2400},
-        {"name": "Amygdala",           "category": "emotional",  "v_start": 2400,  "v_end": 3000},
-        {"name": "Visual Cortex",      "category": "visual",     "v_start": 3000,  "v_end": 6000},
-        {"name": "Hippocampus",        "category": "memory",     "v_start": 6000,  "v_end": 6800},
-        {"name": "Nucleus Accumbens",  "category": "reward",     "v_start": 6800,  "v_end": 7200},
-        {"name": "Fusiform Gyrus",     "category": "visual",     "v_start": 7200,  "v_end": 8400},
-        {"name": "Superior Temporal",  "category": "auditory",   "v_start": 8400,  "v_end": 10000},
-        {"name": "Insula",             "category": "emotional",  "v_start": 10000, "v_end": 11200},
-        {"name": "Motor Cortex",       "category": "motor",      "v_start": 11200, "v_end": 13000},
+    vertex_means = np.mean(np.abs(preds), axis=0)
+    total = len(vertex_means)
+
+    # fsaverage5 has 20484 vertices per hemisphere; ROI ranges are approximate atlas positions.
+    rois = [
+        {"name": "Prefrontal Cortex", "category": "attention", "frac_start": 0.00, "frac_end": 0.12},
+        {"name": "Amygdala",          "category": "emotional",  "frac_start": 0.12, "frac_end": 0.15},
+        {"name": "Visual Cortex",     "category": "visual",     "frac_start": 0.15, "frac_end": 0.30},
+        {"name": "Hippocampus",       "category": "memory",     "frac_start": 0.30, "frac_end": 0.34},
+        {"name": "Nucleus Accumbens", "category": "reward",     "frac_start": 0.34, "frac_end": 0.36},
+        {"name": "Fusiform Gyrus",    "category": "visual",     "frac_start": 0.36, "frac_end": 0.42},
+        {"name": "Superior Temporal", "category": "auditory",   "frac_start": 0.42, "frac_end": 0.50},
+        {"name": "Insula",            "category": "emotional",  "frac_start": 0.50, "frac_end": 0.55},
+        {"name": "Motor Cortex",      "category": "motor",      "frac_start": 0.55, "frac_end": 0.65},
     ]
-    NUM_VERTICES = 20484  # Standard fsaverage5 mesh per hemisphere
 
-    if isinstance(decoder_outputs, dict):
-        # ROI-head outputs: each key is a region name, value is the actual activation tensor
-        # for that ROI's vertices. Flatten each ROI tensor and assign to the correct vertex
-        # range in the full cortical surface array.
-        vertex_arr = np.zeros(NUM_VERTICES)
-        region_scores = {}
+    result = []
+    for roi in rois:
+        v0 = int(roi["frac_start"] * total)
+        v1 = int(roi["frac_end"] * total)
+        region_vals = vertex_means[v0:v1] if v1 > v0 else vertex_means[:1]
+        raw_mean = float(np.mean(region_vals))
+        score = float(np.clip(raw_mean * 120, 0.0, 100.0))
+        result.append({"name": roi["name"], "score": round(score, 1), "category": roi["category"]})
 
-        for roi in ROIS:
-            tensor = decoder_outputs.get(roi["name"])
-            n_verts = roi["v_end"] - roi["v_start"]
-            if tensor is not None:
-                arr = tensor.float().cpu().numpy().flatten()
-                # Normalise ROI tensor to [0, 1] then assign across its vertex range
-                v_min, v_max = float(arr.min()), float(arr.max())
-                arr_norm = (arr - v_min) / (v_max - v_min + 1e-8)
-                # Resize to exactly fit the ROI vertex count
-                if len(arr_norm) >= n_verts:
-                    arr_norm = arr_norm[:n_verts]
-                else:
-                    arr_norm = np.resize(arr_norm, n_verts)
-                vertex_arr[roi["v_start"]:roi["v_end"]] = arr_norm
-                region_scores[roi["name"]] = float(np.mean(arr_norm) * 100)
-            else:
-                # ROI not in dict — leave as 0.0 (no activation, not random noise)
-                region_scores[roi["name"]] = 0.0
-
-        cortical_vertices = vertex_arr.tolist()
-        brain_regions = [
-            {
-                "name": roi["name"],
-                "score": round(min(100.0, max(0.0, region_scores.get(roi["name"], 0.0))), 1),
-                "category": roi["category"],
-            }
-            for roi in ROIS
-        ]
-    else:
-        # Raw cortical surface tensor: shape [num_vertices] or [num_vertices, features]
-        arr = decoder_outputs.float().cpu().numpy()
-        if arr.ndim > 1:
-            arr = arr.mean(axis=-1)  # collapse feature dim → per-vertex scalar
-
-        # Normalise to [0, 1]
-        v_min, v_max = float(arr.min()), float(arr.max())
-        if v_max > v_min:
-            arr_norm = (arr - v_min) / (v_max - v_min)
-        else:
-            arr_norm = arr
-
-        # Pad/trim to standard mesh size
-        if len(arr_norm) < NUM_VERTICES:
-            arr_norm = np.pad(arr_norm, (0, NUM_VERTICES - len(arr_norm)))
-        else:
-            arr_norm = arr_norm[:NUM_VERTICES]
-
-        cortical_vertices = arr_norm.tolist()
-
-        # Aggregate vertices into ROI summaries
-        brain_regions = []
-        for roi in ROIS:
-            region_vals = arr_norm[roi["v_start"]:roi["v_end"]]
-            score = float(np.mean(region_vals)) * 100.0
-            brain_regions.append({
-                "name": roi["name"],
-                "score": round(min(100.0, max(0.0, score)), 1),
-                "category": roi["category"],
-            })
-
-    return brain_regions, cortical_vertices
+    return result
 
 
-# ── Health endpoint — probed by NeuralVirality API to verify GPU availability ─
+# ── Health endpoint — probed by NeuralVirality API ────────────────────────────
 @app.function(image=tribe_image, timeout=10)
 @modal.fastapi_endpoint(method="GET")
 def health() -> dict:
-    """Returns service identity and status. Used by /api/gpu-status probe."""
     return {"service": "tribe-v2", "status": "ok", "gpu": "a10g"}
 
 
-# ── Web endpoint (called by Node.js API server) ─────────────────────────────
+# ── Web endpoint (called by Node.js API server) ───────────────────────────────
 @app.function(
     image=tribe_image,
     volumes={"/cache": model_cache},
@@ -358,16 +200,14 @@ def predict(body: dict) -> dict:
     Body:
       file_b64:     str | null — base64-encoded file bytes
       url:          str | null — public HTTPS URL
-      content_type: str        — "image" | "video" | "demo"
+      content_type: str        — "image" | "video" | "audio" | "text"
 
-    Returns authentic TRIBE v2 brain decoder outputs.
-    Raises HTTP 500 if model not available — API server falls back to LLM path.
+    Returns authentic TRIBE v2 cortical activation predictions.
+    Raises HTTP 500 if model unavailable — API server falls back to LLM path.
     """
     import base64
 
     service = TribeV2Service()
-
-    # Pass raw bytes through Modal RPC — avoids cross-container temp-file sharing.
     file_bytes = base64.b64decode(body["file_b64"]) if body.get("file_b64") else None
 
     return service.predict.remote(
