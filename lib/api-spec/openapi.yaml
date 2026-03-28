@@ -180,6 +180,48 @@ paths:
         "404":
           description: Not found
 
+  /autoresearch/iterate:
+    post:
+      operationId: runAutoResearchIteration
+      tags: [simulations]
+      summary: Re-run AutoResearch optimization loop on a completed simulation (Pro only)
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                simulationId:
+                  type: string
+                iterations:
+                  type: integer
+                  default: 5
+              required: [simulationId]
+      responses:
+        "200":
+          description: Updated optimization variants
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contentVariants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ContentVariant"
+                  autoResearchIterations:
+                    type: integer
+                required: [contentVariants, autoResearchIterations]
+        "401":
+          description: Authentication required
+        "403":
+          description: Pro plan required
+        "404":
+          description: Simulation not found
+
   /gpu-status:
     get:
       operationId: getGpuStatus
@@ -383,9 +425,11 @@ components:
       properties:
         uploadId:
           type: string
+          description: Upload ID from a prior upload. Required for real simulations; omit to run a demo simulation.
         isDemo:
           type: boolean
-      required: [uploadId]
+          description: Set true to run a demo simulation without an upload.
+      required: []
 
     RunSimulationResponse:
       type: object

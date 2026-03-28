@@ -30,6 +30,8 @@ import type {
   PortalSessionResponse,
   ProductsWithPricesResponse,
   PublishableKeyResponse,
+  RunAutoResearchIteration200,
+  RunAutoResearchIterationBody,
   RunSimulationBody,
   RunSimulationResponse,
   SimulationDetail,
@@ -825,6 +827,96 @@ export function useGetSimulationResult<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary Re-run AutoResearch optimization loop on a completed simulation (Pro only)
+ */
+export const getRunAutoResearchIterationUrl = () => {
+  return `/api/autoresearch/iterate`;
+};
+
+export const runAutoResearchIteration = async (
+  runAutoResearchIterationBody: RunAutoResearchIterationBody,
+  options?: RequestInit,
+): Promise<RunAutoResearchIteration200> => {
+  return customFetch<RunAutoResearchIteration200>(
+    getRunAutoResearchIterationUrl(),
+    {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(runAutoResearchIterationBody),
+    },
+  );
+};
+
+export const getRunAutoResearchIterationMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof runAutoResearchIteration>>,
+    TError,
+    { data: BodyType<RunAutoResearchIterationBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof runAutoResearchIteration>>,
+  TError,
+  { data: BodyType<RunAutoResearchIterationBody> },
+  TContext
+> => {
+  const mutationKey = ["runAutoResearchIteration"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof runAutoResearchIteration>>,
+    { data: BodyType<RunAutoResearchIterationBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return runAutoResearchIteration(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RunAutoResearchIterationMutationResult = NonNullable<
+  Awaited<ReturnType<typeof runAutoResearchIteration>>
+>;
+export type RunAutoResearchIterationMutationBody =
+  BodyType<RunAutoResearchIterationBody>;
+export type RunAutoResearchIterationMutationError = ErrorType<void>;
+
+/**
+ * @summary Re-run AutoResearch optimization loop on a completed simulation (Pro only)
+ */
+export const useRunAutoResearchIteration = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof runAutoResearchIteration>>,
+    TError,
+    { data: BodyType<RunAutoResearchIterationBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof runAutoResearchIteration>>,
+  TError,
+  { data: BodyType<RunAutoResearchIterationBody> },
+  TContext
+> => {
+  return useMutation(getRunAutoResearchIterationMutationOptions(options));
+};
 
 /**
  * @summary Check GPU inference availability (Modal Labs connectivity)

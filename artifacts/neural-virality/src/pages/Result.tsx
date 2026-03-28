@@ -4,13 +4,14 @@ import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
-import { ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target, Download, Check } from "lucide-react";
+import { ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target, Download, Check, RefreshCw, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Gauge } from "@/components/ui/Gauge";
-import { useGetSimulation } from "@/hooks/use-api-facade";
+import { useGetSimulation, useRunAutoResearchIteration, useGetUserSubscription } from "@/hooks/use-api-facade";
+import { useAuth } from "@workspace/replit-auth-web";
 import { useToast } from "@/hooks/use-toast";
 import { motion, type Variants } from "framer-motion";
 
@@ -27,8 +28,34 @@ const BRAIN_CATEGORY_COLORS: Record<string, string> = {
 export default function Result() {
   const params = useParams();
   const { data, isLoading, error } = useGetSimulation(params.id || "");
+  const { isAuthenticated } = useAuth();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: subscriptionData } = useGetUserSubscription({ query: { enabled: isAuthenticated } as any });
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
+  const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
+  const autoResearchMutation = useRunAutoResearchIteration();
+
+  const subObj = subscriptionData?.subscription as { tier?: string } | null | undefined;
+  const isPro = isAuthenticated && subObj?.tier === "pro";
+
+  const handleAutoResearchIterate = async () => {
+    if (!params.id) return;
+    try {
+      const result = await autoResearchMutation.mutateAsync({ data: { simulationId: params.id, iterations: 5 } });
+      if (result.contentVariants) {
+        setLocalVariants(result.contentVariants as typeof localVariants);
+        toast({ title: "AutoResearch complete!", description: `${result.autoResearchIterations} optimization iterations run.` });
+      }
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { code?: string } } };
+      if (e?.response?.data?.code === "PRO_REQUIRED") {
+        toast({ title: "Pro plan required", description: "Upgrade to Pro to run additional AutoResearch iterations.", variant: "destructive" });
+      } else {
+        toast({ title: "AutoResearch failed", description: "Could not run optimization iterations.", variant: "destructive" });
+      }
+    }
+  };
 
   const handleShare = async () => {
     const shareToken = data?.shareToken;
@@ -283,15 +310,50 @@ export default function Result() {
         <motion.div variants={itemVariants}>
           <Card className="border-white/10 bg-white/5">
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Zap className="w-5 h-5 text-yellow-400" />
-                AutoResearch Optimizations
-              </CardTitle>
-              <CardDescription>AI-generated content variants to maximize virality</CardDescription>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <CardTitle className="flex items-center gap-2">
+                    <Zap className="w-5 h-5 text-yellow-400" />
+                    AutoResearch Optimizations
+                  </CardTitle>
+                  <CardDescription className="mt-1">AI-generated content variants to maximize virality</CardDescription>
+                </div>
+                {isAuthenticated && (
+                  <div className="flex-shrink-0">
+                    {isPro ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-yellow-400/40 text-yellow-400 hover:bg-yellow-400/10"
+                        onClick={handleAutoResearchIterate}
+                        disabled={autoResearchMutation.isPending}
+                      >
+                        {autoResearchMutation.isPending ? (
+                          <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-4 h-4 mr-2" />
+                        )}
+                        Re-run Optimization
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-white/20 text-muted-foreground cursor-not-allowed opacity-60"
+                        disabled
+                        title="Upgrade to Pro to re-run AutoResearch iterations"
+                      >
+                        <Lock className="w-3 h-3 mr-1.5" />
+                        Pro Only
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {res.contentVariants.map((variant, i) => (
+                {(localVariants ?? res.contentVariants).map((variant, i) => (
                   <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
                     <div className="absolute top-4 right-4 bg-yellow-400/10 text-yellow-400 text-xs font-bold px-2 py-1 rounded">
                       Score: {variant.score.toFixed(0)}

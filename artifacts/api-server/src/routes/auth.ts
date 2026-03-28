@@ -21,7 +21,8 @@ const pendingStates = new Map<
 
 authRouter.get("/login", async (req: Request, res: Response) => {
   try {
-    const returnTo = (req.query.returnTo as string) || "/";
+    const rawReturnTo = typeof req.query.returnTo === "string" ? req.query.returnTo : "/";
+    const returnTo = rawReturnTo.startsWith("/") && !rawReturnTo.startsWith("//") ? rawReturnTo : "/";
     const config = await getOidcConfig();
     const codeVerifier = oidc.randomPKCECodeVerifier();
     const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier);

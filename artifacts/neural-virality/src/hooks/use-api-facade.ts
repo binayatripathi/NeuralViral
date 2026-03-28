@@ -16,6 +16,7 @@ import {
   useGetUserSubscription,
   useCreatePortalSession,
   useGetGpuStatus,
+  useRunAutoResearchIteration,
 } from "@workspace/api-client-react";
 
 export {
@@ -31,4 +32,5 @@ export {
   useGetUserSubscription,
   useCreatePortalSession,
   useGetGpuStatus,
+  useRunAutoResearchIteration,
 };

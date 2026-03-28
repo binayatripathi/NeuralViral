@@ -45,7 +45,9 @@ export interface UploadResponse {
 }
 
 export interface RunSimulationBody {
-  uploadId: string;
+  /** Upload ID from a prior upload. Required for real simulations; omit to run a demo simulation. */
+  uploadId?: string;
+  /** Set true to run a demo simulation without an upload. */
   isDemo?: boolean;
 }
 
@@ -220,4 +222,14 @@ export type GetSimulationResultParams = {
    * Share token for public tokenized access
    */
   token?: string;
+};
+
+export type RunAutoResearchIterationBody = {
+  simulationId: string;
+  iterations?: number;
+};
+
+export type RunAutoResearchIteration200 = {
+  contentVariants: ContentVariant[];
+  autoResearchIterations: number;
 };

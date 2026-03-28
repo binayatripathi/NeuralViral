@@ -24,6 +24,8 @@ export * from "./portalSessionResponse";
 export * from "./productsWithPricesResponse";
 export * from "./productsWithPricesResponseDataItem";
 export * from "./publishableKeyResponse";
+export * from "./runAutoResearchIteration200";
+export * from "./runAutoResearchIterationBody";
 export * from "./runSimulationBody";
 export * from "./runSimulationResponse";
 export * from "./simulationDetail";

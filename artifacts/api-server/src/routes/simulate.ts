@@ -503,7 +503,6 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     "Content-Type": "application/json",
   };
 
-  // Encode the file as base64 so Modal can receive it (Modal ≠ Replit filesystem)
   const file_b64 = upload.filePath
     ? await readFileAsBase64(upload.filePath)
     : null;
@@ -514,51 +513,65 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     content_type: upload.contentType,
   };
 
-  const [tribeRes, mirofishRes] = await Promise.allSettled([
-    // /predict matches the TRIBE v2 web_endpoint function name
-    axios.post(`${baseUrl}-tribe.modal.run/predict`, payload, { headers }),
-    // /simulate matches the MiroFish web_endpoint function name
-    axios.post(`${baseUrl}-mirofish.modal.run/simulate`, payload, { headers }),
-  ]);
-
-  const tribeData = tribeRes.status === "fulfilled" ? (tribeRes.value.data as Record<string, unknown>) : null;
-  const mirofishData = mirofishRes.status === "fulfilled" ? (mirofishRes.value.data as Record<string, unknown>) : null;
-
-  const base = generateDemoResult(upload.contentType);
-
-  // If both Modal services succeeded, also call autoresearch
-  let autoData: Record<string, unknown> | null = null;
-  if (tribeData && mirofishData) {
-    const autoPayload = {
-      content_type: upload.contentType,
-      neural_score: tribeData.score ?? base.neuralViralityScore,
-      virality_velocity: (mirofishData as { virality_velocity?: number }).virality_velocity ?? base.viralityVelocity,
-      share_probability: (mirofishData as { share_probability?: number }).share_probability ?? base.shareProbability,
-      swarm_reactions: (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? base.swarmPersonas,
-      num_variants: 2,
-    };
-    const autoRes = await axios
-      .post(`${baseUrl}-autoresearch.modal.run/optimize`, autoPayload, { headers })
-      .catch(() => null);
-    autoData = autoRes?.data ?? null;
+  // Stage 1: TRIBE v2 — cortical encoding (REQUIRED, not optional)
+  let tribeData: Record<string, unknown>;
+  try {
+    const tribeRes = await axios.post(`${baseUrl}-tribe.modal.run/predict`, payload, { headers, timeout: 60_000 });
+    tribeData = tribeRes.data as Record<string, unknown>;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`TRIBE v2 (Modal) failed: ${msg}`);
   }
 
+  // Stage 2: MiroFish-Offline — swarm simulation with TRIBE priors (REQUIRED, SEQUENTIAL)
+  let mirofishData: Record<string, unknown>;
+  const mirofishPayload = {
+    ...payload,
+    tribe_priors: {
+      brain_regions: tribeData.brain_regions,
+      attention_score: tribeData.attention_score,
+      reward_activation: tribeData.reward_activation,
+      emotional_valence: tribeData.emotional_valence,
+    },
+  };
+  try {
+    const mirofishRes = await axios.post(`${baseUrl}-mirofish.modal.run/simulate`, mirofishPayload, { headers, timeout: 60_000 });
+    mirofishData = mirofishRes.data as Record<string, unknown>;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`MiroFish-Offline (Modal) failed: ${msg}`);
+  }
+
+  // Stage 3: AutoResearch — optimization loop with TRIBE+MiroFish context (REQUIRED, SEQUENTIAL)
+  const autoPayload = {
+    content_type: upload.contentType,
+    tribe_output: tribeData,
+    mirofish_output: mirofishData,
+    num_variants: 3,
+  };
+  let autoData: Record<string, unknown>;
+  try {
+    const autoRes = await axios.post(`${baseUrl}-autoresearch.modal.run/optimize`, autoPayload, { headers, timeout: 60_000 });
+    autoData = autoRes.data as Record<string, unknown>;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`AutoResearch (Modal) failed: ${msg}`);
+  }
+
+  // Compose final result from pipeline outputs — no demo data mixed in
+  const swarmPersonas = (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? [];
+  const avgShareProb = (swarmPersonas as Array<{ shareProb?: number; share_prob?: number }>).reduce((s, p) => s + (p.shareProb ?? p.share_prob ?? 0.5), 0) / Math.max(swarmPersonas.length, 1);
+
   return {
-    ...base,
-    neuralViralityScore: tribeData ? Number(tribeData.score ?? base.neuralViralityScore) : base.neuralViralityScore,
-    brainRegions: tribeData?.brain_regions ?? base.brainRegions,
-    swarmPersonas: mirofishData
-      ? ((mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? base.swarmPersonas)
-      : base.swarmPersonas,
-    viralityVelocity: mirofishData
-      ? Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? base.viralityVelocity)
-      : base.viralityVelocity,
-    shareProbability: mirofishData
-      ? Number((mirofishData as { share_probability?: number }).share_probability ?? base.shareProbability)
-      : base.shareProbability,
-    contentVariants: autoData
-      ? ((autoData as { content_variants?: unknown[] }).content_variants ?? base.contentVariants)
-      : base.contentVariants,
+    neuralViralityScore: Number(tribeData.score ?? tribeData.neural_virality_score ?? 60),
+    predictedCtr: Number((autoData as { predicted_ctr?: number }).predicted_ctr ?? tribeData.predicted_ctr ?? 3.0),
+    predictedShareVelocity: Number((mirofishData as { share_velocity?: number; swarm_share_velocity?: number }).share_velocity ?? (mirofishData as { swarm_share_velocity?: number }).swarm_share_velocity ?? 1.0),
+    shareProbability: Math.round(avgShareProb * 100) / 100,
+    viralityVelocity: Number((mirofishData as { virality_velocity?: number; share_velocity?: number }).virality_velocity ?? (mirofishData as { share_velocity?: number }).share_velocity ?? 1.0),
+    sentimentScore: Number((mirofishData as { sentiment_score?: number }).sentiment_score ?? 0.65),
+    brainRegions: tribeData.brain_regions ?? [],
+    swarmPersonas,
+    contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
     tribeRawOutput: tribeData,
     miroFishRawOutput: mirofishData,
   };

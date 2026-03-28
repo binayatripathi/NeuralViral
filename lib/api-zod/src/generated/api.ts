@@ -72,8 +72,16 @@ export const UploadContentResponse = zod.object({
  * @summary Start a neural virality simulation
  */
 export const RunSimulationBody = zod.object({
-  uploadId: zod.string(),
-  isDemo: zod.boolean().optional(),
+  uploadId: zod
+    .string()
+    .optional()
+    .describe(
+      "Upload ID from a prior upload. Required for real simulations; omit to run a demo simulation.",
+    ),
+  isDemo: zod
+    .boolean()
+    .optional()
+    .describe("Set true to run a demo simulation without an upload."),
 });
 
 export const RunSimulationResponse = zod.object({
@@ -259,6 +267,30 @@ export const GetSimulationResultResponse = zod.object({
       zod.null(),
     ])
     .optional(),
+});
+
+/**
+ * @summary Re-run AutoResearch optimization loop on a completed simulation (Pro only)
+ */
+export const runAutoResearchIterationBodyIterationsDefault = 5;
+
+export const RunAutoResearchIterationBody = zod.object({
+  simulationId: zod.string(),
+  iterations: zod
+    .number()
+    .default(runAutoResearchIterationBodyIterationsDefault),
+});
+
+export const RunAutoResearchIterationResponse = zod.object({
+  contentVariants: zod.array(
+    zod.object({
+      rank: zod.number(),
+      description: zod.string(),
+      score: zod.number(),
+      improvements: zod.array(zod.string()),
+    }),
+  ),
+  autoResearchIterations: zod.number(),
 });
 
 /**

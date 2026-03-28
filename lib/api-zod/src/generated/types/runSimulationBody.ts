@@ -7,6 +7,8 @@
  */
 
 export interface RunSimulationBody {
-  uploadId: string;
+  /** Upload ID from a prior upload. Required for real simulations; omit to run a demo simulation. */
+  uploadId?: string;
+  /** Set true to run a demo simulation without an upload. */
   isDemo?: boolean;
 }
