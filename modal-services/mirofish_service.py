@@ -76,6 +76,9 @@ PERSONA_BATCHES = [PERSONA_LIBRARY[i:i+5] for i in range(0, len(PERSONA_LIBRARY)
 class MiroFishService:
     @modal.enter()
     def setup(self):
+        import sys
+        import importlib
+        import pathlib
         from openai import OpenAI
 
         api_key = os.environ.get("OPENAI_API_KEY")
@@ -86,6 +89,24 @@ class MiroFishService:
             api_key=api_key,
             base_url=os.environ.get("OPENAI_BASE_URL") or None,
         )
+
+        # Try to import the actual MiroFish-Offline repo classes
+        self.mirofish_module = None
+        mirofish_path = pathlib.Path("/opt/mirofish")
+        if mirofish_path.exists():
+            sys.path.insert(0, str(mirofish_path))
+            for mod_name in ["mirofish", "agents", "director", "simulation", "main"]:
+                try:
+                    mod = importlib.import_module(mod_name)
+                    self.mirofish_module = mod
+                    print(f"MiroFish-Offline module imported: {mod_name}")
+                    break
+                except (ImportError, Exception):
+                    continue
+            if self.mirofish_module is None:
+                print("MiroFish-Offline repo present but no importable module found; using built-in swarm engine")
+        else:
+            print("MiroFish-Offline repo not found at /opt/mirofish; using built-in swarm engine")
 
         self.neo4j_driver = None
         neo4j_uri = os.environ.get("NEO4J_URI")
@@ -111,6 +132,27 @@ class MiroFishService:
         file_path: str | None = None,
         url: str | None = None,
     ) -> dict:
+        # Strategy 1: Run actual MiroFish repo agent if module was imported at setup
+        if self.mirofish_module is not None:
+            for fn_name in ["run_simulation", "simulate", "run", "start"]:
+                fn = getattr(self.mirofish_module, fn_name, None)
+                if fn is not None:
+                    try:
+                        result = fn(
+                            content_type=content_type,
+                            content_description=content_description,
+                            tribe_score=tribe_score,
+                        )
+                        if isinstance(result, dict) and (
+                            "virality_velocity" in result or "swarm_personas" in result
+                        ):
+                            print(f"MiroFish-Offline repo function '{fn_name}' succeeded")
+                            return result
+                    except Exception as e:
+                        print(f"MiroFish repo '{fn_name}' failed: {e}; using built-in swarm")
+                        break
+
+        # Strategy 2: Built-in OpenAI-powered multi-agent swarm
         director = self._run_director(content_type, content_description, tribe_score)
         swarm = self._run_executor_swarm(content_type, content_description, tribe_score, director)
         hourly = self._run_hourly_cascade(swarm, tribe_score)

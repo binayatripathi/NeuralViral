@@ -167,7 +167,8 @@ export const UsageResponseTier = {
 
 export interface UsageResponse {
   used: number;
-  limit: number;
+  /** Monthly simulation limit. null for Pro tier (truly unlimited). */
+  limit: number | null;
   tier: UsageResponseTier;
   resetDate: string;
 }

@@ -139,6 +139,7 @@ class TribeV2Service:
     @modal.method()
     def predict(
         self,
+        file_bytes: bytes | None = None,
         file_path: str | None = None,
         url: str | None = None,
         content_type: str = "image",
@@ -146,25 +147,26 @@ class TribeV2Service:
         """
         Run TRIBE v2 brain encoding inference.
 
-        Produces cortical activation predictions from the model's decoder heads.
-        Returns:
-            dict:
-              score (float): 0-100 neural virality score from cortical activation
-              brain_regions (list): [{name, score, category}] from decoder outputs
-              attention_maps (list): attention/saliency values from model
-              raw_embeddings (list): raw embedding values (first 16 dims)
-
-        Raises:
-            RuntimeError: if model decoders are unavailable or input is invalid.
-            Does NOT return fabricated scores on failure.
+        file_bytes is the preferred input from the web endpoint — bytes are passed
+        directly through Modal's RPC so no cross-container temp-file sharing is needed.
+        file_path is for internal use when the worker has already written the file locally.
+        url is for publicly accessible content.
         """
         import torch
         import numpy as np
         from PIL import Image
         import requests
+        import tempfile
         from io import BytesIO
 
-        # Load input
+        # file_bytes → write to temp file within THIS worker container
+        if file_bytes is not None:
+            ext = ".mp4" if content_type in ("video", "gif") else ".jpg"
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+                tmp.write(file_bytes)
+                file_path = tmp.name
+
+        # Load input image
         if url:
             resp = requests.get(url, timeout=30)
             resp.raise_for_status()
@@ -175,7 +177,7 @@ class TribeV2Service:
             else:
                 image = Image.open(file_path).convert("RGB")
         else:
-            raise ValueError("Provide a valid url or file_path pointing to image/video content")
+            raise ValueError("Provide file_bytes, a valid url, or a file_path")
 
         # Strategy 1: Use native facebookresearch/tribeV2 repo inference function
         if self.repo_module is not None:
@@ -318,19 +320,14 @@ def predict(body: dict) -> dict:
     Raises HTTP 500 if model not available — API server falls back to LLM path.
     """
     import base64
-    import tempfile
 
     service = TribeV2Service()
 
-    temp_path = None
-    if body.get("file_b64"):
-        ext = ".mp4" if body.get("content_type") in ("video", "gif") else ".jpg"
-        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-            tmp.write(base64.b64decode(body["file_b64"]))
-            temp_path = tmp.name
+    # Pass raw bytes through Modal RPC — avoids cross-container temp-file sharing.
+    file_bytes = base64.b64decode(body["file_b64"]) if body.get("file_b64") else None
 
     return service.predict.remote(
-        file_path=temp_path,
-        url=body.get("url") if not temp_path else None,
+        file_bytes=file_bytes,
+        url=body.get("url") if not file_bytes else None,
         content_type=body.get("content_type", "image"),
     )

@@ -1312,6 +1312,96 @@ export const useCreateCheckoutSession = <
 };
 
 /**
+ * @summary Create Stripe checkout session (canonical path)
+ */
+export const getCreateCheckoutSessionAliasUrl = () => {
+  return `/api/checkout`;
+};
+
+export const createCheckoutSessionAlias = async (
+  createCheckoutBody: CreateCheckoutBody,
+  options?: RequestInit,
+): Promise<CreateCheckoutResponse> => {
+  return customFetch<CreateCheckoutResponse>(
+    getCreateCheckoutSessionAliasUrl(),
+    {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(createCheckoutBody),
+    },
+  );
+};
+
+export const getCreateCheckoutSessionAliasMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createCheckoutSessionAlias>>,
+    TError,
+    { data: BodyType<CreateCheckoutBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof createCheckoutSessionAlias>>,
+  TError,
+  { data: BodyType<CreateCheckoutBody> },
+  TContext
+> => {
+  const mutationKey = ["createCheckoutSessionAlias"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof createCheckoutSessionAlias>>,
+    { data: BodyType<CreateCheckoutBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return createCheckoutSessionAlias(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CreateCheckoutSessionAliasMutationResult = NonNullable<
+  Awaited<ReturnType<typeof createCheckoutSessionAlias>>
+>;
+export type CreateCheckoutSessionAliasMutationBody =
+  BodyType<CreateCheckoutBody>;
+export type CreateCheckoutSessionAliasMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Create Stripe checkout session (canonical path)
+ */
+export const useCreateCheckoutSessionAlias = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof createCheckoutSessionAlias>>,
+    TError,
+    { data: BodyType<CreateCheckoutBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof createCheckoutSessionAlias>>,
+  TError,
+  { data: BodyType<CreateCheckoutBody> },
+  TContext
+> => {
+  return useMutation(getCreateCheckoutSessionAliasMutationOptions(options));
+};
+
+/**
  * @summary Get current user subscription
  */
 export const getGetUserSubscriptionUrl = () => {
@@ -1378,6 +1468,82 @@ export function useGetUserSubscription<
   request?: SecondParameter<typeof customFetch>;
 }): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getGetUserSubscriptionQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Get current user subscription (canonical path)
+ */
+export const getGetUserSubscriptionAliasUrl = () => {
+  return `/api/subscription`;
+};
+
+export const getUserSubscriptionAlias = async (
+  options?: RequestInit,
+): Promise<SubscriptionResponse> => {
+  return customFetch<SubscriptionResponse>(getGetUserSubscriptionAliasUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetUserSubscriptionAliasQueryKey = () => {
+  return [`/api/subscription`] as const;
+};
+
+export const getGetUserSubscriptionAliasQueryOptions = <
+  TData = Awaited<ReturnType<typeof getUserSubscriptionAlias>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getUserSubscriptionAlias>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetUserSubscriptionAliasQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getUserSubscriptionAlias>>
+  > = ({ signal }) => getUserSubscriptionAlias({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getUserSubscriptionAlias>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetUserSubscriptionAliasQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getUserSubscriptionAlias>>
+>;
+export type GetUserSubscriptionAliasQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get current user subscription (canonical path)
+ */
+
+export function useGetUserSubscriptionAlias<
+  TData = Awaited<ReturnType<typeof getUserSubscriptionAlias>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getUserSubscriptionAlias>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetUserSubscriptionAliasQueryOptions(options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

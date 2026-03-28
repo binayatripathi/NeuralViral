@@ -299,11 +299,43 @@ paths:
               schema:
                 $ref: "#/components/schemas/CreateCheckoutResponse"
 
+  /checkout:
+    post:
+      operationId: createCheckoutSessionAlias
+      tags: [stripe]
+      summary: Create Stripe checkout session (canonical path)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCheckoutBody"
+      responses:
+        "200":
+          description: Checkout session URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateCheckoutResponse"
+
   /stripe/subscription:
     get:
       operationId: getUserSubscription
       tags: [stripe]
       summary: Get current user subscription
+      responses:
+        "200":
+          description: Subscription info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionResponse"
+
+  /subscription:
+    get:
+      operationId: getUserSubscriptionAlias
+      tags: [stripe]
+      summary: Get current user subscription (canonical path)
       responses:
         "200":
           description: Subscription info

@@ -329,7 +329,10 @@ export const GetSimulationStatusResponse = zod.object({
  */
 export const GetUsageResponse = zod.object({
   used: zod.number(),
-  limit: zod.number(),
+  limit: zod
+    .number()
+    .nullable()
+    .describe("Monthly simulation limit. null for Pro tier (truly unlimited)."),
   tier: zod.enum(["free", "pro"]),
   resetDate: zod.string(),
 });
@@ -353,9 +356,27 @@ export const CreateCheckoutSessionResponse = zod.object({
 });
 
 /**
+ * @summary Create Stripe checkout session (canonical path)
+ */
+export const CreateCheckoutSessionAliasBody = zod.object({
+  priceId: zod.string(),
+});
+
+export const CreateCheckoutSessionAliasResponse = zod.object({
+  url: zod.string().nullable(),
+});
+
+/**
  * @summary Get current user subscription
  */
 export const GetUserSubscriptionResponse = zod.object({
+  subscription: zod.object({}).passthrough().nullable(),
+});
+
+/**
+ * @summary Get current user subscription (canonical path)
+ */
+export const GetUserSubscriptionAliasResponse = zod.object({
   subscription: zod.object({}).passthrough().nullable(),
 });
 
