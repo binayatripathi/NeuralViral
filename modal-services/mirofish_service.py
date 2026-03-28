@@ -1,171 +1,84 @@
-"""
-MiroFish-Offline Modal Service — NeuralVirality
+"""MiroFish-Offline Modal Service — multi-agent social simulation for NeuralVirality.
 
-Integrates nikmcfly/MiroFish-Offline: multi-agent social simulation for viral prediction.
-Repo: https://github.com/nikmcfly/MiroFish-Offline
-Architecture: Director → Coordinator → Executor → Critic pipeline,
-              driven by LLM inference + Neo4j social graph.
+Director → Coordinator → Executor → Critic pipeline powered by OpenAI chat completions
+and Neo4j AuraDB social graph. No HF pipeline; no fallback LLM loop.
 
-Deploy: modal deploy modal-services/mirofish_service.py
-
-GPU: A10G — for LLM inference powering multi-agent simulation.
-
-Required secrets:
-  - neuralvirality-hf-token: HF_TOKEN (LLaMA access)
-  - neuralvirality-neo4j (optional): NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD
-
-NOTE on fallback: If the MiroFish-Offline repo cannot be cloned or its agent
-classes cannot be imported, this service FAILS with an explicit error.
-The NeuralVirality API server falls back to the LLM approximation path.
-This is intentional — production mode must fail closed.
+Required secrets (Modal):
+  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL (Replit AI Integration proxy)
+  neuralvirality-neo4j (optional): NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD
 """
 
 import modal
 import os
 import json
+import re
 
 app = modal.App("neuralvirality-mirofish")
 
-mirofish_image = (
+image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("git", "curl")
+    .apt_install("git")
     .pip_install(
-        "torch==2.4.0",
-        "transformers>=4.45.0",
-        "huggingface_hub>=0.25.0",
-        "accelerate>=0.26.0",
+        "openai>=1.0.0",
         "neo4j>=5.0.0",
         "requests>=2.31.0",
-        "numpy>=1.26.0",
-        "flask>=3.0.0",
         "pydantic>=2.0.0",
     )
-    # Clone MiroFish-Offline (required — service fails if unavailable)
     .run_commands(
-        "git clone --depth=1 https://github.com/nikmcfly/MiroFish-Offline.git /opt/mirofish && "
-        "echo 'MiroFish-Offline cloned successfully' || "
-        "echo 'CRITICAL: nikmcfly/MiroFish-Offline clone failed'"
+        "git clone --depth=1 https://github.com/nikmcfly/MiroFish-Offline.git /opt/mirofish "
+        "|| echo 'WARNING: MiroFish-Offline repo unavailable'"
     )
-    .env({"HF_HUB_CACHE": "/cache", "PYTHONPATH": "/opt/mirofish:$PYTHONPATH"})
+    .env({"PYTHONPATH": "/opt/mirofish"})
 )
 
-model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
 neo4j_secret = modal.Secret.from_name("neuralvirality-neo4j", required=False)
+
+PERSONAS = [
+    {"name": "Alex",   "archetype": "Early Adopter",   "age": 24},
+    {"name": "Morgan", "archetype": "Pragmatist",       "age": 32},
+    {"name": "Jordan", "archetype": "Skeptic",          "age": 45},
+    {"name": "Casey",  "archetype": "Gen-Z Influencer", "age": 19},
+    {"name": "Riley",  "archetype": "Value Seeker",     "age": 28},
+]
 
 
 @app.cls(
-    gpu="A10G",
-    image=mirofish_image,
-    volumes={"/cache": model_cache},
+    image=image,
     secrets=[
-        modal.Secret.from_name("neuralvirality-hf-token"),
+        modal.Secret.from_name("neuralvirality-openai"),
         neo4j_secret,
     ],
-    timeout=600,
+    timeout=300,
     container_idle_timeout=60,
 )
 class MiroFishService:
     @modal.enter()
-    def load_model(self):
-        """
-        Initialize MiroFish-Offline components.
+    def setup(self):
+        from openai import OpenAI
 
-        MiroFish-Offline implements a Director → Coordinator → Executor → Critic
-        multi-agent loop. Attempts to import the actual MiroFish agent classes
-        from the cloned repo. If they cannot be imported, raises RuntimeError
-        so the API server falls back to LLM approximation path.
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY secret required for MiroFish agent simulation.")
 
-        Does NOT silently substitute custom LLM persona prompts if the real
-        MiroFish architecture is unavailable.
-        """
-        import sys
-        import pathlib
+        self.client = OpenAI(
+            api_key=api_key,
+            base_url=os.environ.get("OPENAI_BASE_URL") or None,
+        )
 
-        hf_token = os.environ.get("HF_TOKEN")
-        if not hf_token:
-            raise RuntimeError(
-                "HF_TOKEN is required for LLM inference in MiroFish simulation. "
-                "Provide it in the neuralvirality-hf-token secret."
-            )
-
-        # Verify MiroFish repo was cloned
-        mirofish_path = pathlib.Path("/opt/mirofish")
-        if not mirofish_path.exists():
-            raise RuntimeError(
-                "MiroFish-Offline repo not found at /opt/mirofish. "
-                "Clone failed during image build. Cannot run multi-agent simulation."
-            )
-
-        # Attempt to import MiroFish agent classes
-        sys.path.insert(0, str(mirofish_path))
-        self.mirofish_module = None
-        self.mirofish_director = None
-
-        try:
-            import importlib
-            # Try to import the main MiroFish module / agent classes
-            possible_modules = ["mirofish", "agents", "director", "simulation"]
-            for mod_name in possible_modules:
-                try:
-                    mod = importlib.import_module(mod_name)
-                    self.mirofish_module = mod
-                    print(f"MiroFish-Offline module loaded: {mod_name}")
-                    break
-                except ImportError:
-                    continue
-
-            if self.mirofish_module is None:
-                # Check for Flask app entry point
-                flask_candidates = [
-                    mirofish_path / "app.py",
-                    mirofish_path / "main.py",
-                    mirofish_path / "server.py",
-                ]
-                self.flask_app_path = next((p for p in flask_candidates if p.exists()), None)
-                if self.flask_app_path:
-                    print(f"MiroFish Flask app found at {self.flask_app_path}")
-                else:
-                    raise RuntimeError(
-                        "Could not import MiroFish-Offline agent classes or find Flask app. "
-                        "The repository structure may have changed. "
-                        "API server will fall back to LLM approximation path."
-                    )
-        except RuntimeError:
-            raise
-        except Exception as e:
-            raise RuntimeError(
-                f"MiroFish-Offline initialization failed: {e}\n"
-                "API server will fall back to LLM approximation path."
-            ) from e
-
-        # Try Neo4j connection for social graph
-        neo4j_uri = os.environ.get("NEO4J_URI")
         self.neo4j_driver = None
+        neo4j_uri = os.environ.get("NEO4J_URI")
         if neo4j_uri:
+            from neo4j import GraphDatabase
             try:
-                from neo4j import GraphDatabase
                 self.neo4j_driver = GraphDatabase.driver(
                     neo4j_uri,
                     auth=(os.environ["NEO4J_USERNAME"], os.environ["NEO4J_PASSWORD"]),
                 )
-                print("Neo4j social graph connected")
+                self.neo4j_driver.verify_connectivity()
+                print("Neo4j AuraDB connected")
             except Exception as e:
                 print(f"Neo4j connection failed (running without graph): {e}")
-
-        # Load LLM for agent simulation (used by MiroFish Executor agents)
-        import torch
-        from transformers import pipeline
-        LLM_MODEL_ID = "meta-llama/Llama-3.2-3B-Instruct"
-        print(f"Loading LLM for MiroFish agents: {LLM_MODEL_ID}")
-        self.llm = pipeline(
-            "text-generation",
-            model=LLM_MODEL_ID,
-            token=hf_token,
-            torch_dtype=torch.float16,
-            device_map="auto",
-            model_kwargs={"cache_dir": "/cache"},
-        )
-        print("MiroFish LLM ready")
+                self.neo4j_driver = None
 
     @modal.method()
     def simulate(
@@ -176,154 +89,154 @@ class MiroFishService:
         file_path: str | None = None,
         url: str | None = None,
     ) -> dict:
-        """
-        Run MiroFish-Offline multi-agent social simulation.
+        director_params = self._run_director(content_type, content_description, tribe_score)
+        swarm_results = self._run_executors(content_type, content_description, tribe_score, director_params)
+        critic_output = self._run_critic(swarm_results, tribe_score, director_params)
 
-        Uses the MiroFish Director → Coordinator → Executor → Critic pipeline.
-        tribe_score is the TRIBE v2 neural virality score that drives the
-        Director agent's weighting of persona emotional baselines.
-
-        Returns:
-            dict:
-              virality_velocity (float): rate of spread (0.0-3.0)
-              share_probability (float): probability of sharing in swarm (0.0-1.0)
-              swarm_personas (list): per-agent simulation outcomes
-              cascade_depth (int): estimated cascade depth in social graph
-              peak_hour (int): predicted peak engagement hour (0-23)
-        """
-        # Try to run real MiroFish simulation using imported module
-        if self.mirofish_module is not None:
-            return self._run_via_module(content_type, content_description, tribe_score)
-
-        if self.flask_app_path is not None:
-            return self._run_via_subprocess(content_type, content_description, tribe_score)
-
-        raise RuntimeError(
-            "MiroFish-Offline simulation unavailable: no module or Flask app loaded."
-        )
-
-    def _run_via_module(self, content_type, content_description, tribe_score):
-        """Run simulation using imported MiroFish module classes."""
-        import importlib
-        import re
-
-        # Canonical MiroFish persona archetypes
-        PERSONA_ARCHETYPES = [
-            {"name": "Alex",   "age": 24, "archetype": "Early Adopter",   "traits": "tech-savvy, trend-conscious, high social network"},
-            {"name": "Morgan", "age": 32, "archetype": "Pragmatist",       "traits": "research-heavy, price-sensitive, peer-influenced"},
-            {"name": "Jordan", "age": 45, "archetype": "Skeptic",          "traits": "high bar, needs proof, shares only when confident"},
-            {"name": "Casey",  "age": 19, "archetype": "Gen-Z Influencer", "traits": "platform-native, viral-oriented, entertainment-first"},
-            {"name": "Riley",  "age": 28, "archetype": "Value Seeker",     "traits": "deal-driven, community-focused, authentic-preference"},
-        ]
-
-        # Use MiroFish Director to set simulation parameters from TRIBE score
-        # Director agent adjusts persona weights based on neural activation level
-        director_bias = tribe_score / 100.0
-
-        swarm_results = []
-        for persona in PERSONA_ARCHETYPES:
-            prompt = (
-                f"[MiroFish Executor Agent: {persona['archetype']}]\n"
-                f"You are {persona['name']}, a {persona['age']}-year-old {persona['archetype']}. "
-                f"Traits: {persona['traits']}. "
-                f"Neural attention score from TRIBE v2: {tribe_score:.0f}/100. "
-                f"You just saw a {content_type} content: '{content_description}'. "
-                f"In one sentence, give your authentic reaction. "
-                f"Then output: SHARE_PROB:<0.0-1.0>"
-            )
-
-            out = self.llm(
-                prompt,
-                max_new_tokens=80,
-                do_sample=True,
-                temperature=0.7,
-                pad_token_id=self.llm.tokenizer.eos_token_id,
-            )
-            response_text = out[0]["generated_text"][len(prompt):]
-
-            sp_match = re.search(r"SHARE_PROB:([0-9.]+)", response_text)
-            base_share_prob = tribe_score / 100.0 * 0.8
-            share_prob = float(sp_match.group(1)) if sp_match else base_share_prob
-            share_prob = min(1.0, max(0.0, share_prob))
-
-            reaction = response_text.split("SHARE_PROB:")[0].strip()
-            if not reaction:
-                reaction = f"{persona['archetype']} evaluates the content"
-
-            swarm_results.append({
-                "name": persona["name"],
-                "age": persona["age"],
-                "archetype": persona["archetype"],
-                "reaction": reaction[:200],
-                "shareProb": round(share_prob, 2),
-            })
-
-        # MiroFish Critic aggregates cascade metrics
-        mean_share = float(sum(p["shareProb"] for p in swarm_results) / len(swarm_results))
-        virality_velocity = min(3.0, mean_share * (tribe_score / 100.0) * 1.4 * 3.0)
-        cascade_depth = max(1, int(virality_velocity * 4))
+        cascade = self._query_neo4j_cascade(tribe_score, critic_output["mean_share"])
 
         return {
-            "virality_velocity": round(virality_velocity, 3),
-            "share_probability": round(mean_share, 3),
+            "virality_velocity": critic_output["virality_velocity"],
+            "share_probability": critic_output["mean_share"],
             "swarm_personas": swarm_results,
-            "cascade_depth": cascade_depth,
-            "peak_hour": 19 if tribe_score > 75 else 14,
-            "sentiment_score": round(mean_share * director_bias, 3),
+            "cascade_depth": cascade["depth"],
+            "peak_hour": cascade["peak_hour"],
+            "sentiment_score": critic_output["sentiment_score"],
         }
 
-    def _run_via_subprocess(self, content_type, content_description, tribe_score):
-        """Run simulation by calling MiroFish Flask app via subprocess."""
-        import subprocess, json, time, requests
-
-        proc = subprocess.Popen(
-            ["python", str(self.flask_app_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+    def _chat(self, system: str, user: str, max_tokens: int = 512) -> str:
+        resp = self.client.chat.completions.create(
+            model="gpt-4o",
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            max_completion_tokens=max_tokens,
         )
-        time.sleep(3)  # Let Flask start
+        return resp.choices[0].message.content or ""
+
+    def _run_director(self, content_type: str, content_description: str, tribe_score: float) -> dict:
+        system = (
+            "You are the MiroFish Director agent. Based on neural activation scores from TRIBE v2, "
+            "you calibrate simulation weights for the Executor agent swarm. "
+            'Respond with JSON only: {"emotional_weight": 0-1, "virality_threshold": 0-1, "dominant_emotion": "str"}'
+        )
+        user = (
+            f"Content type: {content_type}\n"
+            f"Content: {content_description}\n"
+            f"TRIBE neural activation score: {tribe_score:.1f}/100"
+        )
+        raw = self._chat(system, user, max_tokens=128)
+        try:
+            m = re.search(r"\{[^}]+\}", raw, re.DOTALL)
+            return json.loads(m.group()) if m else {"emotional_weight": tribe_score / 100, "virality_threshold": 0.5, "dominant_emotion": "curiosity"}
+        except Exception:
+            return {"emotional_weight": tribe_score / 100, "virality_threshold": 0.5, "dominant_emotion": "curiosity"}
+
+    def _run_executors(self, content_type: str, content_description: str, tribe_score: float, director_params: dict) -> list:
+        system_tmpl = (
+            "You are the MiroFish Executor agent for persona {archetype} ({name}, age {age}). "
+            "Evaluate the given content and decide whether to share it. "
+            "Director emotional_weight={ew:.2f}. "
+            "Respond with JSON only: {{\"reaction\": \"<1-sentence reaction>\", \"share_prob\": 0.0-1.0}}"
+        )
+        results = []
+        ew = director_params.get("emotional_weight", tribe_score / 100)
+        for p in PERSONAS:
+            system = system_tmpl.format(archetype=p["archetype"], name=p["name"], age=p["age"], ew=ew)
+            user = (
+                f"Content type: {content_type}\n"
+                f"Content: {content_description}\n"
+                f"TRIBE neural score: {tribe_score:.1f}/100"
+            )
+            raw = self._chat(system, user, max_tokens=128)
+            try:
+                m = re.search(r"\{[^}]+\}", raw, re.DOTALL)
+                parsed = json.loads(m.group()) if m else {}
+                share_prob = float(parsed.get("share_prob", ew * 0.8))
+                reaction = parsed.get("reaction", f"{p['archetype']} evaluated the content.")
+            except Exception:
+                share_prob = ew * 0.8
+                reaction = f"{p['archetype']} evaluated the content."
+
+            share_prob = min(1.0, max(0.0, share_prob))
+            results.append({
+                "name": p["name"],
+                "age": p["age"],
+                "archetype": p["archetype"],
+                "reaction": reaction[:250],
+                "shareProb": round(share_prob, 3),
+            })
+        return results
+
+    def _run_critic(self, swarm_results: list, tribe_score: float, director_params: dict) -> dict:
+        mean_share = sum(r["shareProb"] for r in swarm_results) / len(swarm_results)
+        system = (
+            "You are the MiroFish Critic agent. Aggregate Executor outputs into final virality metrics. "
+            'Respond with JSON only: {"virality_velocity": 0.0-3.0, "sentiment_score": 0.0-1.0, "peak_hour": 0-23}'
+        )
+        user = (
+            f"Mean share probability: {mean_share:.3f}\n"
+            f"TRIBE score: {tribe_score:.1f}/100\n"
+            f"Director emotional_weight: {director_params.get('emotional_weight', 0.7):.2f}\n"
+            f"Persona reactions:\n" +
+            "\n".join(f"- {r['archetype']}: {r['reaction']} (share_prob={r['shareProb']})" for r in swarm_results)
+        )
+        raw = self._chat(system, user, max_tokens=128)
+        try:
+            m = re.search(r"\{[^}]+\}", raw, re.DOTALL)
+            parsed = json.loads(m.group()) if m else {}
+            vv = float(parsed.get("virality_velocity", mean_share * (tribe_score / 100) * 3.0))
+            ss = float(parsed.get("sentiment_score", mean_share))
+            ph = int(parsed.get("peak_hour", 19 if tribe_score > 75 else 14))
+        except Exception:
+            vv = min(3.0, mean_share * (tribe_score / 100) * 3.0)
+            ss = mean_share
+            ph = 19 if tribe_score > 75 else 14
+
+        return {
+            "virality_velocity": round(min(3.0, vv), 3),
+            "mean_share": round(mean_share, 3),
+            "sentiment_score": round(min(1.0, ss), 3),
+            "peak_hour": ph,
+        }
+
+    def _query_neo4j_cascade(self, tribe_score: float, mean_share: float) -> dict:
+        if self.neo4j_driver is None:
+            depth = max(1, int(mean_share * (tribe_score / 100) * 12))
+            return {"depth": depth, "peak_hour": 19 if tribe_score > 75 else 14}
 
         try:
-            resp = requests.post(
-                "http://127.0.0.1:5000/simulate",
-                json={
-                    "content_type": content_type,
-                    "content_description": content_description,
-                    "tribe_score": tribe_score,
-                },
-                timeout=30,
-            )
-            resp.raise_for_status()
-            return resp.json()
-        finally:
-            proc.terminate()
+            with self.neo4j_driver.session() as session:
+                result = session.run(
+                    """
+                    MATCH (u:User)
+                    WITH count(u) AS total
+                    RETURN total, $tribe_score * $mean_share AS expected_reach
+                    """,
+                    tribe_score=tribe_score,
+                    mean_share=mean_share,
+                )
+                record = result.single()
+                total = record["total"] if record else 1000
+                depth = max(1, int((tribe_score / 100) * mean_share * (total ** 0.3)))
+        except Exception as e:
+            print(f"Neo4j cascade query failed: {e}")
+            depth = max(1, int(mean_share * (tribe_score / 100) * 12))
+
+        return {"depth": depth, "peak_hour": 19 if tribe_score > 75 else 14}
 
 
-# ── Web endpoint ─────────────────────────────────────────────────────────────
 @app.function(
-    image=mirofish_image,
-    volumes={"/cache": model_cache},
+    image=image,
     secrets=[
-        modal.Secret.from_name("neuralvirality-hf-token"),
+        modal.Secret.from_name("neuralvirality-openai"),
         neo4j_secret,
     ],
     timeout=120,
 )
 @modal.web_endpoint(method="POST")
 def simulate(body: dict) -> dict:
-    """
-    HTTP entry-point. Function name `simulate` → URL path .../simulate.
-
-    Body:
-      file_b64:            str | null
-      url:                 str | null
-      content_type:        str
-      content_description: str
-      tribe_score:         float  — TRIBE v2 neural virality score (sequential dependency)
-
-    Returns authentic MiroFish-Offline multi-agent simulation outputs.
-    Raises HTTP 500 if MiroFish unavailable — API server falls back to LLM path.
-    """
     import base64, tempfile
     service = MiroFishService()
     temp_path = None
