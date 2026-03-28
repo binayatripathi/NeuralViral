@@ -34,11 +34,12 @@ const upload = multer({
   storage,
   limits: { fileSize: 100 * 1024 * 1024 }, // 100MB
   fileFilter: (_req, file, cb) => {
-    const allowed = /\.(mp4|mov|avi|webm|jpg|jpeg|png|gif|webp)$/i;
+    // Support video, image, audio, and text content types for TRIBE v2 ingestion
+    const allowed = /\.(mp4|mov|avi|webm|jpg|jpeg|png|gif|webp|mp3|wav|ogg|m4a|flac|txt|md|csv|json)$/i;
     if (allowed.test(file.originalname)) {
       cb(null, true);
     } else {
-      cb(new Error("Only video and image files are allowed"));
+      cb(new Error("Allowed formats: video (mp4/mov/avi/webm), image (jpg/png/gif/webp), audio (mp3/wav/ogg/m4a), text (txt/md/csv/json)"));
     }
   },
 });
@@ -54,7 +55,12 @@ simulateRouter.post(
     }
 
     try {
-      const contentType = (req.body.contentType as string) || "image";
+      const rawContentType = (req.body.contentType as string) || "image";
+      const validContentTypes = ["image", "video", "audio", "text"] as const;
+      type ContentTypeEnum = typeof validContentTypes[number];
+      const contentType: ContentTypeEnum = (validContentTypes as readonly string[]).includes(rawContentType)
+        ? rawContentType as ContentTypeEnum
+        : "image";
       const rawUrl = req.body.url as string | undefined;
 
       // SSRF protection: validate URL with DNS resolution to block CNAME tricks
@@ -153,24 +159,13 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
     // Ignore client-supplied isDemo flag when a real upload exists — always require auth+quota.
     const isDemo = !uploadId;
 
-    // Require auth and quota for any real simulation (has an uploadId)
-    if (!isDemo) {
-      if (!req.isAuthenticated()) {
-        res.status(401).json({ error: "Login required to run simulations" });
-        return;
-      }
-
-      const usage = await checkAndIncrementUsage(req.user.id);
-      if (!usage.allowed) {
-        res.status(402).json({
-          error: usage.reason ?? "Monthly limit reached",
-          code: "LIMIT_REACHED",
-        });
-        return;
-      }
+    // Require auth for any real simulation (has an uploadId)
+    if (!isDemo && !req.isAuthenticated()) {
+      res.status(401).json({ error: "Login required to run simulations" });
+      return;
     }
 
-    // Verify upload ownership before creating simulation (prevent IDOR)
+    // Verify upload ownership BEFORE consuming quota (prevent IDOR + quota drain on bad uploads)
     if (uploadId) {
       const [upload] = await db
         .select({ userId: uploadsTable.userId })
@@ -182,6 +177,18 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       }
       if (upload.userId !== req.user!.id) {
         res.status(403).json({ error: "You do not own this upload" });
+        return;
+      }
+    }
+
+    // Increment quota only after ownership is confirmed
+    if (!isDemo) {
+      const usage = await checkAndIncrementUsage(req.user!.id);
+      if (!usage.allowed) {
+        res.status(402).json({
+          error: usage.reason ?? "Monthly limit reached",
+          code: "LIMIT_REACHED",
+        });
         return;
       }
     }

@@ -129,8 +129,15 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
     available = true;
     mode = "ai-integrations";
     provider = "Replit AI Integrations (OpenAI)";
-  } else {
+  } else if (process.env.DEMO_MODE === "true") {
+    // Demo mode is only "available" when explicitly opted in via DEMO_MODE=true
     available = true;
+    mode = "demo";
+    provider = null;
+  } else {
+    // No backend configured and DEMO_MODE not set — simulate will hard-fail.
+    // Reflect this as unavailable so UI can surface a clear configuration error.
+    available = false;
     mode = "demo";
     provider = null;
   }
