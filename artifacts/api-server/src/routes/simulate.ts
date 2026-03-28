@@ -461,7 +461,8 @@ async function runSimulationPipeline(
     } else if (process.env.DEMO_MODE === "true") {
       await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running demo swarm simulation…");
       await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking demo content variants…");
-      result = await generateAIViralityAnalysis(contentType, contentUrl) as unknown as Record<string, unknown>;
+      const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl);
+      result = { ...demoAnalysis };
       inferenceMode = "demo";
     } else {
       throw new Error(

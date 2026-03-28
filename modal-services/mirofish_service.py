@@ -156,7 +156,8 @@ class MiroFishService:
                         print(f"MiroFish repo '{fn_name}' failed: {e}; using built-in swarm")
                         break
 
-        # Strategy 2: Built-in OpenAI-powered multi-agent swarm
+        # Real multi-agent simulation: Director→Executor swarm→Critic pipeline
+        # Fails hard if any OpenAI call fails — no silent fallback to demo data.
         director = self._run_director(content_type, content_description, tribe_score)
         swarm = self._run_executor_swarm(content_type, content_description, tribe_score, director)
         hourly = self._run_hourly_cascade(swarm, tribe_score)
@@ -168,9 +169,11 @@ class MiroFishService:
             "share_probability": critic["mean_share"],
             "swarm_personas": swarm,
             "cascade_depth": cascade_depth,
-            "peak_hour": hourly["peak_hour"],
+            "peak_virality_hour": hourly["peak_hour"],
             "sentiment_score": critic["sentiment_score"],
             "hourly_cascade": hourly["hourly"],
+            "director_strategy": director.get("strategy", ""),
+            "critic_assessment": critic.get("assessment", ""),
         }
 
     def _chat(self, system: str, user: str, max_tokens: int = 512) -> str:

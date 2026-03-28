@@ -290,22 +290,39 @@ def _parse_decoder_outputs(decoder_outputs) -> tuple[list, list]:
     NUM_VERTICES = 20484  # Standard fsaverage5 mesh per hemisphere
 
     if isinstance(decoder_outputs, dict):
-        # ROI-head outputs: each key is a region name, value is activation tensor
-        region_scores = {}
-        for name, tensor in decoder_outputs.items():
-            arr = tensor.float().cpu().numpy().flatten()
-            region_scores[name] = float(np.tanh(np.abs(arr).mean()) * 100)
-
-        # Reconstruct a synthetic vertex array from ROI scores for surface viz
+        # ROI-head outputs: each key is a region name, value is the actual activation tensor
+        # for that ROI's vertices. Flatten each ROI tensor and assign to the correct vertex
+        # range in the full cortical surface array.
         vertex_arr = np.zeros(NUM_VERTICES)
-        for roi in ROIS:
-            score = region_scores.get(roi["name"], 50.0)
-            vertex_arr[roi["v_start"]:roi["v_end"]] = score / 100.0 + np.random.normal(0, 0.02, roi["v_end"] - roi["v_start"])
+        region_scores = {}
 
-        cortical_vertices = np.clip(vertex_arr, 0, 1).tolist()
+        for roi in ROIS:
+            tensor = decoder_outputs.get(roi["name"])
+            n_verts = roi["v_end"] - roi["v_start"]
+            if tensor is not None:
+                arr = tensor.float().cpu().numpy().flatten()
+                # Normalise ROI tensor to [0, 1] then assign across its vertex range
+                v_min, v_max = float(arr.min()), float(arr.max())
+                arr_norm = (arr - v_min) / (v_max - v_min + 1e-8)
+                # Resize to exactly fit the ROI vertex count
+                if len(arr_norm) >= n_verts:
+                    arr_norm = arr_norm[:n_verts]
+                else:
+                    arr_norm = np.resize(arr_norm, n_verts)
+                vertex_arr[roi["v_start"]:roi["v_end"]] = arr_norm
+                region_scores[roi["name"]] = float(np.mean(arr_norm) * 100)
+            else:
+                # ROI not in dict — leave as 0.0 (no activation, not random noise)
+                region_scores[roi["name"]] = 0.0
+
+        cortical_vertices = vertex_arr.tolist()
         brain_regions = [
-            {"name": name, "score": round(min(100.0, max(0.0, score)), 1), "category": next((r["category"] for r in ROIS if r["name"] == name), "cortical")}
-            for name, score in region_scores.items()
+            {
+                "name": roi["name"],
+                "score": round(min(100.0, max(0.0, region_scores.get(roi["name"], 0.0))), 1),
+                "category": roi["category"],
+            }
+            for roi in ROIS
         ]
     else:
         # Raw cortical surface tensor: shape [num_vertices] or [num_vertices, features]

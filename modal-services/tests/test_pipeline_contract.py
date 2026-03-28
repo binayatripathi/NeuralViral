@@ -203,7 +203,12 @@ class TestPipelineChain:
         assert "content_variants" in auto
 
     def test_persisted_simulation_schema(self):
-        """API /simulate response must include simulationId for DB persistence."""
+        """
+        POST /api/simulate returns {simulationId, status} immediately.
+        The result fields (neuralViralityScore etc.) are stored in the DB and
+        fetched via GET /api/simulations/:id once status=completed.
+        This test validates the async start response shape only.
+        """
         api_url = os.getenv("API_BASE_URL", "http://localhost:8080")
         try:
             resp = requests.post(
@@ -216,5 +221,7 @@ class TestPipelineChain:
         except Exception as exc:
             pytest.skip(f"API server not reachable: {exc}")
 
-        assert "simulationId" in data, "Missing simulationId — result not persisted"
-        assert "tribeScore" in data or "tribe_score" in data or "viralityScore" in data
+        # POST /simulate returns async start envelope — not the final result
+        assert "simulationId" in data, "Missing simulationId in start response"
+        assert "status" in data, "Missing status in start response"
+        assert data["status"] in ("pending", "running_tribe", "running_mirofish", "running_autoresearch", "completed")
