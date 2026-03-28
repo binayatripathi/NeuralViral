@@ -43,11 +43,16 @@ const upload = multer({
   },
 });
 
-// Upload endpoint
+// Upload endpoint — requires authentication to prevent resource abuse
 simulateRouter.post(
   "/upload",
   upload.single("file"),
   async (req: Request, res: Response) => {
+    if (!req.isAuthenticated()) {
+      res.status(401).json({ error: "Login required to upload content" });
+      return;
+    }
+
     try {
       const contentType = (req.body.contentType as string) || "image";
       const rawUrl = req.body.url as string | undefined;
@@ -618,73 +623,6 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     tribeRawOutput: tribeData,
     miroFishRawOutput: mirofishData,
   };
-}
-
-function generateDemoResult(contentType: string): {
-  neuralViralityScore: number;
-  predictedCtr: number;
-  predictedShareVelocity: number;
-  viralityVelocity: number;
-  shareProbability: number;
-  sentimentScore: number;
-  brainRegions: Array<{ name: string; score: number; category: string }>;
-  swarmPersonas: Array<{ name: string; age: number; archetype: string; reaction: string; shareProb: number }>;
-  contentVariants: Array<{ rank: number; description: string; score: number; improvements: string[] }>;
-  tribeRawOutput: null;
-  miroFishRawOutput: null;
-} {
-  void contentType;
-  const seed = Math.random();
-  const score = Math.round(65 + seed * 30);
-
-  return {
-    neuralViralityScore: score,
-    predictedCtr: parseFloat((2.1 + seed * 5.8).toFixed(2)),
-    predictedShareVelocity: parseFloat((0.12 + seed * 0.35).toFixed(3)),
-    viralityVelocity: parseFloat((0.4 + seed * 0.5).toFixed(2)),
-    shareProbability: parseFloat((0.15 + seed * 0.6).toFixed(2)),
-    sentimentScore: parseFloat((0.3 + seed * 0.6).toFixed(2)),
-    brainRegions: [
-      { name: "Prefrontal Cortex", score: Math.round(60 + seed * 35), category: "Decision Making" },
-      { name: "Amygdala", score: Math.round(55 + seed * 40), category: "Emotional Processing" },
-      { name: "Visual Cortex", score: Math.round(70 + seed * 25), category: "Visual Attention" },
-      { name: "Hippocampus", score: Math.round(45 + seed * 45), category: "Memory Encoding" },
-      { name: "Nucleus Accumbens", score: Math.round(50 + seed * 40), category: "Reward Response" },
-    ],
-    swarmPersonas: [
-      { name: "Alex", age: 24, archetype: "Early Adopter", reaction: "Immediately shares with 3 friends", shareProb: parseFloat((0.7 + seed * 0.25).toFixed(2)) },
-      { name: "Morgan", age: 32, archetype: "Pragmatist", reaction: "Saves for later consideration", shareProb: parseFloat((0.3 + seed * 0.35).toFixed(2)) },
-      { name: "Jordan", age: 45, archetype: "Skeptic", reaction: "Engages but doesn't share", shareProb: parseFloat((0.1 + seed * 0.2).toFixed(2)) },
-      { name: "Casey", age: 19, archetype: "Influencer", reaction: "Reposts to all platforms", shareProb: parseFloat((0.8 + seed * 0.15).toFixed(2)) },
-    ],
-    contentVariants: [
-      {
-        rank: 1,
-        description: "Lead with emotional hook in first 3 seconds",
-        score: score + 8,
-        improvements: [
-          "Add pattern-interrupt visual element",
-          "Use warm color palette",
-          "Include social proof counter",
-        ],
-      },
-      {
-        rank: 2,
-        description: "Emphasize transformation narrative",
-        score: score + 4,
-        improvements: [
-          "Show before/after contrast",
-          "Use testimonial overlay",
-        ],
-      },
-    ],
-    tribeRawOutput: null,
-    miroFishRawOutput: null,
-  };
-}
-
-function delay(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
 // ─── Pro-only AutoResearch Iteration ────────────────────────────────────────

@@ -60,17 +60,17 @@ export class WebhookHandlers {
     const stripe = await getUncachableStripeClient();
     const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
-    let event: Stripe.Event;
-    if (webhookSecret) {
-      event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
-    } else if (process.env.NODE_ENV !== "production") {
-      // Development only: allow unsigned events for local webhook testing
-      logger.warn("STRIPE_WEBHOOK_SECRET not set — accepting unsigned event (dev only)");
-      event = JSON.parse(payload.toString()) as Stripe.Event;
-    } else {
-      // Fail closed in production: never accept unsigned webhooks
-      throw new Error("STRIPE_WEBHOOK_SECRET must be configured in production");
+    // Require a signed webhook in all environments — no NODE_ENV bypass.
+    // STRIPE_WEBHOOK_SECRET must always be set to prevent tier-escalation forgery.
+    if (!webhookSecret) {
+      throw new Error(
+        "STRIPE_WEBHOOK_SECRET is not configured. " +
+        "Set it in Replit Secrets to enable Stripe webhooks. " +
+        "Unsigned webhooks are never accepted."
+      );
     }
+
+    const event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
 
     const eventType = event.type as StripeEventType;
     logger.info({ eventType }, "Processing Stripe webhook event");
