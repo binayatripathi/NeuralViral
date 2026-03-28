@@ -165,6 +165,22 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       }
     }
 
+    // Verify upload ownership before creating simulation (prevent IDOR)
+    if (uploadId) {
+      const [upload] = await db
+        .select({ userId: uploadsTable.userId })
+        .from(uploadsTable)
+        .where(eq(uploadsTable.id, uploadId));
+      if (!upload) {
+        res.status(404).json({ error: "Upload not found" });
+        return;
+      }
+      if (upload.userId !== req.user!.id) {
+        res.status(403).json({ error: "You do not own this upload" });
+        return;
+      }
+    }
+
     // For demo mode with no uploadId, create a placeholder demo upload
     let resolvedUploadId = uploadId;
     if (!resolvedUploadId) {
@@ -500,8 +516,22 @@ async function readFileAsBase64(filePath: string): Promise<string | null> {
 
 async function callModalServices(upload: UploadRecord): Promise<Record<string, unknown>> {
   const axios = (await import("axios")).default;
-  const orgName = process.env.MODAL_ORG_NAME ?? "modal-labs";
-  const baseUrl = `https://${orgName}--neuralvirality`;
+
+  // Endpoint URLs must be set explicitly as environment variables after modal deploy.
+  // TRIBE_ENDPOINT_URL, MIROFISH_ENDPOINT_URL, AUTORESEARCH_ENDPOINT_URL
+  // are the deployed Modal web endpoint URLs (e.g. https://myorg--neuralvirality-tribe-predict.modal.run).
+  // Using env vars avoids brittle dynamic URL construction from orgName + app name patterns.
+  const tribeEndpoint = process.env.TRIBE_ENDPOINT_URL;
+  const mirofishEndpoint = process.env.MIROFISH_ENDPOINT_URL;
+  const autoresearchEndpoint = process.env.AUTORESEARCH_ENDPOINT_URL;
+
+  if (!tribeEndpoint || !mirofishEndpoint || !autoresearchEndpoint) {
+    throw new Error(
+      "Modal endpoint URLs not configured. Set TRIBE_ENDPOINT_URL, MIROFISH_ENDPOINT_URL, " +
+      "AUTORESEARCH_ENDPOINT_URL environment variables after deploying modal-services/."
+    );
+  }
+
   const headers = {
     Authorization: `Token ${process.env.MODAL_TOKEN_ID}:${process.env.MODAL_TOKEN_SECRET}`,
     "Content-Type": "application/json",
@@ -517,43 +547,35 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     content_type: upload.contentType,
   };
 
-  // Stage 1: TRIBE v2 — cortical encoding (REQUIRED, not optional)
+  // Stage 1: TRIBE v2 cortical encoding
   let tribeData: Record<string, unknown>;
   try {
-    const tribeRes = await axios.post(`${baseUrl}-tribe.modal.run/predict`, payload, { headers, timeout: 60_000 });
+    const tribeRes = await axios.post(tribeEndpoint, payload, { headers, timeout: 60_000 });
     tribeData = tribeRes.data as Record<string, unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`TRIBE v2 (Modal) failed: ${msg}`);
   }
 
-  // Stage 2: MiroFish-Offline — swarm simulation with TRIBE score (REQUIRED, SEQUENTIAL)
-  // Service contract (mirofish_service.py web endpoint):
-  //   tribe_score: float — TRIBE neural virality score driving Director agent
-  //   content_type: str, content_description: str, file_b64: str|null, url: str|null
+  // Stage 2: MiroFish-Offline swarm simulation (tribe_score is the sequential dependency)
   let mirofishData: Record<string, unknown>;
   const mirofishPayload = {
     ...payload,
-    // Pass TRIBE score as the sequential dependency (per mirofish_service.py contract)
     tribe_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
     content_description: `${upload.contentType} advertisement`,
   };
   try {
-    const mirofishRes = await axios.post(`${baseUrl}-mirofish.modal.run/simulate`, mirofishPayload, { headers, timeout: 60_000 });
+    const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 60_000 });
     mirofishData = mirofishRes.data as Record<string, unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`MiroFish-Offline (Modal) failed: ${msg}`);
   }
 
-  // Stage 3: AutoResearch — optimization loop with TRIBE+MiroFish context (REQUIRED, SEQUENTIAL)
-  // Service contract (autoresearch_service.py web endpoint):
-  //   neural_score: float, virality_velocity: float, share_probability: float,
-  //   swarm_reactions: list, content_type: str, num_variants: int
+  // Stage 3: AutoResearch optimization (neural_score + MiroFish outputs are sequential deps)
   const swarmReactions = (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? [];
   const autoPayload = {
     content_type: upload.contentType,
-    // Pass MiroFish stage outputs as sequential inputs per autoresearch_service.py contract
     neural_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
     virality_velocity: Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? 0.5),
     share_probability: Number((mirofishData as { share_probability?: number }).share_probability ?? 0.4),
@@ -562,7 +584,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   };
   let autoData: Record<string, unknown>;
   try {
-    const autoRes = await axios.post(`${baseUrl}-autoresearch.modal.run/optimize`, autoPayload, { headers, timeout: 60_000 });
+    const autoRes = await axios.post(autoresearchEndpoint, autoPayload, { headers, timeout: 60_000 });
     autoData = autoRes.data as Record<string, unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -704,12 +726,11 @@ simulateRouter.post(
 
     // Call AutoResearch Modal service for additional iterations
     let updatedVariants: unknown[] = [];
-    if (process.env.MODAL_TOKEN_ID) {
+    if (process.env.MODAL_TOKEN_ID && process.env.AUTORESEARCH_ENDPOINT_URL) {
       try {
         const axios = (await import("axios")).default;
-        const orgName = process.env.MODAL_ORG_NAME ?? "modal-labs";
         const autoRes = await axios.post(
-          `https://${orgName}--neuralvirality-autoresearch.modal.run/optimize`,
+          process.env.AUTORESEARCH_ENDPOINT_URL,
           {
             content_type: (existingResult?.contentType ?? "image"),
             neural_score: existingResult?.neuralViralityScore ?? 70,
@@ -753,7 +774,7 @@ simulateRouter.post(
 
     res.json({
       simulationId,
-      iterations,
+      autoResearchIterations: iterations,
       contentVariants: updatedVariants,
     });
   },
