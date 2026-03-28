@@ -29,8 +29,32 @@ app.use(
   }),
 );
 
+// CORS: allow the Replit proxy origin (same host, different port), deployed .replit.app
+// domains, and any explicitly configured production origin. In development the proxy
+// sends requests from the same Replit domain so we match on that pattern.
+const ALLOWED_ORIGIN_PATTERNS: Array<RegExp | string> = [
+  // Replit workspace proxy — the frontend Vite dev server origin
+  /^https?:\/\/.*\.replit\.dev(:\d+)?$/,
+  /^https?:\/\/.*\.repl\.co(:\d+)?$/,
+  // Deployed .replit.app domains
+  /^https:\/\/.*\.replit\.app$/,
+  // Explicitly configured production origin
+  ...(process.env.PRODUCTION_ORIGIN ? [process.env.PRODUCTION_ORIGIN] : []),
+];
+
 app.use(cors({
-  origin: true,
+  origin: (origin, callback) => {
+    // Allow requests with no Origin header (curl, server-to-server, Stripe webhooks)
+    if (!origin) return callback(null, true);
+    const allowed = ALLOWED_ORIGIN_PATTERNS.some(pattern =>
+      typeof pattern === "string" ? pattern === origin : pattern.test(origin)
+    );
+    if (allowed) {
+      callback(null, true);
+    } else {
+      callback(new Error(`CORS: origin not allowed — ${origin}`));
+    }
+  },
   credentials: true,
 }));
 
