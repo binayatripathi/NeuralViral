@@ -142,10 +142,13 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       isDemo?: boolean;
       demo?: boolean;
     };
-    const isDemo = Boolean(body.isDemo ?? body.demo);
     const uploadId = body.uploadId ?? "";
 
-    // If not demo, check auth and usage
+    // Server enforces demo mode: only allowed when NO real uploadId is provided.
+    // Ignore client-supplied isDemo flag when a real upload exists — always require auth+quota.
+    const isDemo = !uploadId;
+
+    // Require auth and quota for any real simulation (has an uploadId)
     if (!isDemo) {
       if (!req.isAuthenticated()) {
         res.status(401).json({ error: "Login required to run simulations" });

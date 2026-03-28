@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Gauge } from "@/components/ui/Gauge";
-import { useGetSimulation, useRunAutoResearchIteration, useGetUserSubscription } from "@/hooks/use-api-facade";
+import { useGetSimulationResult, useRunAutoResearchIteration, useGetUserSubscription } from "@/hooks/use-api-facade";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useToast } from "@/hooks/use-toast";
 import { motion, type Variants } from "framer-motion";
@@ -27,10 +27,12 @@ const BRAIN_CATEGORY_COLORS: Record<string, string> = {
 
 export default function Result() {
   const params = useParams();
-  const { data, isLoading, error } = useGetSimulation(params.id || "");
+  const shareToken = typeof window !== "undefined"
+    ? (new URLSearchParams(window.location.search)).get("token") ?? undefined
+    : undefined;
+  const { data, isLoading, error } = useGetSimulationResult(params.id || "", shareToken ? { token: shareToken } : undefined);
   const { isAuthenticated } = useAuth();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: subscriptionData } = useGetUserSubscription({ query: { enabled: isAuthenticated } as any });
+  const { data: subscriptionData } = useGetUserSubscription();
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
