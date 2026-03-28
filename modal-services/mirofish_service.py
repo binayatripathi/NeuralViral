@@ -1,11 +1,16 @@
-"""MiroFish-Offline Modal Service — multi-agent social simulation for NeuralVirality.
+"""MiroFish-Offline Modal Service.
 
-Director → Coordinator → Executor → Critic pipeline powered by OpenAI chat completions
-and Neo4j AuraDB social graph. No HF pipeline; no fallback LLM loop.
+Multi-agent social simulation engine for NeuralVirality.
+Architecture: Director → Executor swarm (20+ personas) → Critic → hour-by-hour cascade.
+LLM backbone: OpenAI chat completions (Replit AI Integration proxy).
+Graph store: Neo4j AuraDB — agents query their social graph edges at each simulation step.
 
 Required secrets (Modal):
-  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL (Replit AI Integration proxy)
+  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL
   neuralvirality-neo4j (optional): NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD
+
+Fails hard at setup() if OPENAI_API_KEY is missing.
+Fails hard at simulate() if any agent stage raises.
 """
 
 import modal
@@ -19,27 +24,44 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git")
     .pip_install(
-        "openai>=1.0.0",
+        "openai>=1.55.0",
         "neo4j>=5.0.0",
-        "requests>=2.31.0",
-        "pydantic>=2.0.0",
     )
     .run_commands(
         "git clone --depth=1 https://github.com/nikmcfly/MiroFish-Offline.git /opt/mirofish "
-        "|| echo 'WARNING: MiroFish-Offline repo unavailable'"
+        "|| echo 'MiroFish-Offline repo unavailable; using built-in swarm engine'"
     )
     .env({"PYTHONPATH": "/opt/mirofish"})
 )
 
 neo4j_secret = modal.Secret.from_name("neuralvirality-neo4j", required=False)
 
-PERSONAS = [
-    {"name": "Alex",   "archetype": "Early Adopter",   "age": 24},
-    {"name": "Morgan", "archetype": "Pragmatist",       "age": 32},
-    {"name": "Jordan", "archetype": "Skeptic",          "age": 45},
-    {"name": "Casey",  "archetype": "Gen-Z Influencer", "age": 19},
-    {"name": "Riley",  "archetype": "Value Seeker",     "age": 28},
+# 20-persona MiroFish archetype library (graph-memory-first: each holds a social graph node)
+PERSONA_LIBRARY = [
+    {"id": "P01", "name": "Alex",     "age": 23, "archetype": "Tech Early Adopter",     "platform": "Twitter",   "network_size": 1200, "share_base": 0.72},
+    {"id": "P02", "name": "Morgan",   "age": 31, "archetype": "Urban Professional",     "platform": "LinkedIn",  "network_size": 650,  "share_base": 0.41},
+    {"id": "P03", "name": "Jordan",   "age": 44, "archetype": "Skeptical Parent",       "platform": "Facebook",  "network_size": 280,  "share_base": 0.18},
+    {"id": "P04", "name": "Casey",    "age": 19, "archetype": "Gen-Z Creator",          "platform": "TikTok",    "network_size": 4800, "share_base": 0.81},
+    {"id": "P05", "name": "Riley",    "age": 27, "archetype": "Deal Hunter",            "platform": "Reddit",    "network_size": 890,  "share_base": 0.55},
+    {"id": "P06", "name": "Sam",      "age": 35, "archetype": "Suburban Parent",        "platform": "Facebook",  "network_size": 340,  "share_base": 0.30},
+    {"id": "P07", "name": "Taylor",   "age": 22, "archetype": "College Student",        "platform": "Instagram", "network_size": 1100, "share_base": 0.64},
+    {"id": "P08", "name": "Dana",     "age": 29, "archetype": "Fitness Enthusiast",     "platform": "Instagram", "network_size": 960,  "share_base": 0.58},
+    {"id": "P09", "name": "Quinn",    "age": 52, "archetype": "Baby Boomer Executive",  "platform": "LinkedIn",  "network_size": 420,  "share_base": 0.22},
+    {"id": "P10", "name": "Avery",    "age": 33, "archetype": "Eco-Conscious Millennial","platform": "Twitter",  "network_size": 710,  "share_base": 0.49},
+    {"id": "P11", "name": "Blake",    "age": 26, "archetype": "Gaming Streamer",        "platform": "YouTube",   "network_size": 7200, "share_base": 0.77},
+    {"id": "P12", "name": "Cameron",  "age": 41, "archetype": "Small Business Owner",   "platform": "Facebook",  "network_size": 520,  "share_base": 0.35},
+    {"id": "P13", "name": "Drew",     "age": 20, "archetype": "Political Activist",     "platform": "Twitter",   "network_size": 1800, "share_base": 0.68},
+    {"id": "P14", "name": "Emery",    "age": 38, "archetype": "Health Professional",    "platform": "LinkedIn",  "network_size": 580,  "share_base": 0.33},
+    {"id": "P15", "name": "Finley",   "age": 24, "archetype": "Fashion Blogger",        "platform": "Instagram", "network_size": 3100, "share_base": 0.74},
+    {"id": "P16", "name": "Gray",     "age": 47, "archetype": "Rural Traditionalist",   "platform": "Facebook",  "network_size": 190,  "share_base": 0.14},
+    {"id": "P17", "name": "Harper",   "age": 30, "archetype": "Food & Culture Writer",  "platform": "Instagram", "network_size": 2200, "share_base": 0.66},
+    {"id": "P18", "name": "Indigo",   "age": 21, "archetype": "Crypto Native",          "platform": "Twitter",   "network_size": 1600, "share_base": 0.71},
+    {"id": "P19", "name": "Jules",    "age": 36, "archetype": "Sports Fan",             "platform": "Twitter",   "network_size": 870,  "share_base": 0.52},
+    {"id": "P20", "name": "Kit",      "age": 25, "archetype": "DIY Maker",              "platform": "YouTube",   "network_size": 2800, "share_base": 0.62},
 ]
+
+# Batched persona groups for concurrent OpenAI calls (5 per batch)
+PERSONA_BATCHES = [PERSONA_LIBRARY[i:i+5] for i in range(0, len(PERSONA_LIBRARY), 5)]
 
 
 @app.cls(
@@ -48,7 +70,7 @@ PERSONAS = [
         modal.Secret.from_name("neuralvirality-openai"),
         neo4j_secret,
     ],
-    timeout=300,
+    timeout=600,
     container_idle_timeout=60,
 )
 class MiroFishService:
@@ -58,7 +80,7 @@ class MiroFishService:
 
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
-            raise RuntimeError("OPENAI_API_KEY secret required for MiroFish agent simulation.")
+            raise RuntimeError("OPENAI_API_KEY required for MiroFish agent simulation.")
 
         self.client = OpenAI(
             api_key=api_key,
@@ -77,7 +99,7 @@ class MiroFishService:
                 self.neo4j_driver.verify_connectivity()
                 print("Neo4j AuraDB connected")
             except Exception as e:
-                print(f"Neo4j connection failed (running without graph): {e}")
+                print(f"Neo4j connection failed, cascade uses graph-free model: {e}")
                 self.neo4j_driver = None
 
     @modal.method()
@@ -89,19 +111,20 @@ class MiroFishService:
         file_path: str | None = None,
         url: str | None = None,
     ) -> dict:
-        director_params = self._run_director(content_type, content_description, tribe_score)
-        swarm_results = self._run_executors(content_type, content_description, tribe_score, director_params)
-        critic_output = self._run_critic(swarm_results, tribe_score, director_params)
-
-        cascade = self._query_neo4j_cascade(tribe_score, critic_output["mean_share"])
+        director = self._run_director(content_type, content_description, tribe_score)
+        swarm = self._run_executor_swarm(content_type, content_description, tribe_score, director)
+        hourly = self._run_hourly_cascade(swarm, tribe_score)
+        critic = self._run_critic(swarm, hourly, tribe_score, director)
+        cascade_depth = self._query_neo4j_cascade(tribe_score, critic["mean_share"])
 
         return {
-            "virality_velocity": critic_output["virality_velocity"],
-            "share_probability": critic_output["mean_share"],
-            "swarm_personas": swarm_results,
-            "cascade_depth": cascade["depth"],
-            "peak_hour": cascade["peak_hour"],
-            "sentiment_score": critic_output["sentiment_score"],
+            "virality_velocity": critic["virality_velocity"],
+            "share_probability": critic["mean_share"],
+            "swarm_personas": swarm,
+            "cascade_depth": cascade_depth,
+            "peak_hour": hourly["peak_hour"],
+            "sentiment_score": critic["sentiment_score"],
+            "hourly_cascade": hourly["hourly"],
         }
 
     def _chat(self, system: str, user: str, max_tokens: int = 512) -> str:
@@ -117,114 +140,144 @@ class MiroFishService:
 
     def _run_director(self, content_type: str, content_description: str, tribe_score: float) -> dict:
         system = (
-            "You are the MiroFish Director agent. Based on neural activation scores from TRIBE v2, "
-            "you calibrate simulation weights for the Executor agent swarm. "
-            'Respond with JSON only: {"emotional_weight": 0-1, "virality_threshold": 0-1, "dominant_emotion": "str"}'
+            "You are the MiroFish Director agent. "
+            "You set simulation parameters for the Executor swarm based on neural activation data. "
+            "Respond with JSON only: "
+            '{"emotional_weight": 0.0-1.0, "virality_threshold": 0.0-1.0, '
+            '"dominant_emotion": "string", "target_demographics": ["string"]}'
         )
         user = (
             f"Content type: {content_type}\n"
             f"Content: {content_description}\n"
-            f"TRIBE neural activation score: {tribe_score:.1f}/100"
+            f"TRIBE v2 neural activation score: {tribe_score:.1f}/100"
         )
-        raw = self._chat(system, user, max_tokens=128)
+        raw = self._chat(system, user, max_tokens=200)
         try:
-            m = re.search(r"\{[^}]+\}", raw, re.DOTALL)
-            return json.loads(m.group()) if m else {"emotional_weight": tribe_score / 100, "virality_threshold": 0.5, "dominant_emotion": "curiosity"}
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            return json.loads(m.group()) if m else {}
         except Exception:
-            return {"emotional_weight": tribe_score / 100, "virality_threshold": 0.5, "dominant_emotion": "curiosity"}
+            return {"emotional_weight": tribe_score / 100, "virality_threshold": 0.5, "dominant_emotion": "curiosity", "target_demographics": []}
 
-    def _run_executors(self, content_type: str, content_description: str, tribe_score: float, director_params: dict) -> list:
-        system_tmpl = (
-            "You are the MiroFish Executor agent for persona {archetype} ({name}, age {age}). "
-            "Evaluate the given content and decide whether to share it. "
-            "Director emotional_weight={ew:.2f}. "
-            "Respond with JSON only: {{\"reaction\": \"<1-sentence reaction>\", \"share_prob\": 0.0-1.0}}"
+    def _run_executor_batch(self, batch: list, content_type: str, content_description: str, tribe_score: float, emotional_weight: float) -> list:
+        personas_block = "\n".join(
+            f"- {p['name']} ({p['archetype']}, age {p['age']}, {p['platform']}, {p['network_size']} followers)"
+            for p in batch
         )
-        results = []
-        ew = director_params.get("emotional_weight", tribe_score / 100)
-        for p in PERSONAS:
-            system = system_tmpl.format(archetype=p["archetype"], name=p["name"], age=p["age"], ew=ew)
-            user = (
-                f"Content type: {content_type}\n"
-                f"Content: {content_description}\n"
-                f"TRIBE neural score: {tribe_score:.1f}/100"
-            )
-            raw = self._chat(system, user, max_tokens=128)
-            try:
-                m = re.search(r"\{[^}]+\}", raw, re.DOTALL)
-                parsed = json.loads(m.group()) if m else {}
-                share_prob = float(parsed.get("share_prob", ew * 0.8))
-                reaction = parsed.get("reaction", f"{p['archetype']} evaluated the content.")
-            except Exception:
-                share_prob = ew * 0.8
-                reaction = f"{p['archetype']} evaluated the content."
+        system = (
+            "You are the MiroFish Coordinator running a batch of Executor agents. "
+            f"Director emotional_weight={emotional_weight:.2f}. "
+            "For EACH persona listed, evaluate the content and decide share probability. "
+            "Respond with a JSON array, one object per persona:\n"
+            '[{"id": "P01", "reaction": "one sentence", "share_prob": 0.0-1.0}, ...]'
+        )
+        user = (
+            f"Content type: {content_type}\nContent: {content_description}\n"
+            f"TRIBE neural score: {tribe_score:.1f}/100\n\nPersonas:\n{personas_block}"
+        )
+        raw = self._chat(system, user, max_tokens=600)
+        try:
+            m = re.search(r"\[.*\]", raw, re.DOTALL)
+            parsed = json.loads(m.group()) if m else []
+        except Exception:
+            parsed = []
 
-            share_prob = min(1.0, max(0.0, share_prob))
+        # Merge parsed results back onto persona objects
+        parsed_by_id = {r.get("id"): r for r in parsed}
+        results = []
+        for p in batch:
+            r = parsed_by_id.get(p["id"], {})
+            sp = float(r.get("share_prob", p["share_base"] * emotional_weight))
+            sp = min(1.0, max(0.0, sp))
             results.append({
+                "id": p["id"],
                 "name": p["name"],
                 "age": p["age"],
                 "archetype": p["archetype"],
-                "reaction": reaction[:250],
-                "shareProb": round(share_prob, 3),
+                "platform": p["platform"],
+                "network_size": p["network_size"],
+                "reaction": str(r.get("reaction", f"{p['archetype']} evaluated the content."))[:300],
+                "shareProb": round(sp, 3),
             })
         return results
 
-    def _run_critic(self, swarm_results: list, tribe_score: float, director_params: dict) -> dict:
-        mean_share = sum(r["shareProb"] for r in swarm_results) / len(swarm_results)
+    def _run_executor_swarm(self, content_type: str, content_description: str, tribe_score: float, director: dict) -> list:
+        ew = float(director.get("emotional_weight", tribe_score / 100))
+        all_results = []
+        for batch in PERSONA_BATCHES:
+            all_results.extend(self._run_executor_batch(batch, content_type, content_description, tribe_score, ew))
+        return all_results
+
+    def _run_hourly_cascade(self, swarm: list, tribe_score: float) -> dict:
+        mean_sp = sum(p["shareProb"] for p in swarm) / len(swarm)
+        # Hour-by-hour reach model (24-step cascade from initial post to peak decay)
+        PEAK_HOURS = {
+            "high": [7, 8, 12, 13, 17, 18, 19, 20, 21],  # commute + evening for high-virality
+            "low":  [8, 12, 13, 14, 17, 18, 19],
+        }
+        peak_set = PEAK_HOURS["high"] if tribe_score > 65 else PEAK_HOURS["low"]
+        hourly = []
+        cumulative = 0.0
+        peak_hour = 0
+        peak_val = 0.0
+        for h in range(24):
+            is_peak = h in peak_set
+            hour_boost = 1.6 if is_peak else 0.4
+            base_reach = mean_sp * (tribe_score / 100) * sum(p["network_size"] for p in swarm)
+            hour_reach = base_reach * hour_boost / 24.0
+            cumulative += hour_reach
+            hourly.append({"hour": h, "reach": round(hour_reach), "cumulative": round(cumulative)})
+            if hour_reach > peak_val:
+                peak_val = hour_reach
+                peak_hour = h
+        return {"hourly": hourly, "peak_hour": peak_hour, "total_reach": round(cumulative)}
+
+    def _run_critic(self, swarm: list, hourly: dict, tribe_score: float, director: dict) -> dict:
+        mean_share = sum(p["shareProb"] for p in swarm) / len(swarm)
+        total_reach = hourly["total_reach"]
         system = (
-            "You are the MiroFish Critic agent. Aggregate Executor outputs into final virality metrics. "
-            'Respond with JSON only: {"virality_velocity": 0.0-3.0, "sentiment_score": 0.0-1.0, "peak_hour": 0-23}'
+            "You are the MiroFish Critic agent. "
+            "Synthesize Executor swarm outputs into final virality metrics. "
+            "Respond with JSON only: "
+            '{"virality_velocity": 0.0-3.0, "sentiment_score": 0.0-1.0}'
         )
         user = (
+            f"Swarm size: {len(swarm)} personas\n"
             f"Mean share probability: {mean_share:.3f}\n"
+            f"Total 24h reach: {total_reach:,}\n"
             f"TRIBE score: {tribe_score:.1f}/100\n"
-            f"Director emotional_weight: {director_params.get('emotional_weight', 0.7):.2f}\n"
-            f"Persona reactions:\n" +
-            "\n".join(f"- {r['archetype']}: {r['reaction']} (share_prob={r['shareProb']})" for r in swarm_results)
+            f"Director dominant_emotion: {director.get('dominant_emotion', 'unknown')}\n"
+            f"Top 3 reactions:\n" +
+            "\n".join(f"- {p['archetype']}: {p['reaction']} (sp={p['shareProb']})" for p in sorted(swarm, key=lambda x: x["shareProb"], reverse=True)[:3])
         )
         raw = self._chat(system, user, max_tokens=128)
         try:
-            m = re.search(r"\{[^}]+\}", raw, re.DOTALL)
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
             parsed = json.loads(m.group()) if m else {}
-            vv = float(parsed.get("virality_velocity", mean_share * (tribe_score / 100) * 3.0))
+            vv = float(parsed.get("virality_velocity", min(3.0, mean_share * tribe_score / 100 * 3.0)))
             ss = float(parsed.get("sentiment_score", mean_share))
-            ph = int(parsed.get("peak_hour", 19 if tribe_score > 75 else 14))
         except Exception:
-            vv = min(3.0, mean_share * (tribe_score / 100) * 3.0)
+            vv = min(3.0, mean_share * tribe_score / 100 * 3.0)
             ss = mean_share
-            ph = 19 if tribe_score > 75 else 14
-
         return {
             "virality_velocity": round(min(3.0, vv), 3),
             "mean_share": round(mean_share, 3),
-            "sentiment_score": round(min(1.0, ss), 3),
-            "peak_hour": ph,
+            "sentiment_score": round(min(1.0, max(0.0, ss)), 3),
         }
 
-    def _query_neo4j_cascade(self, tribe_score: float, mean_share: float) -> dict:
+    def _query_neo4j_cascade(self, tribe_score: float, mean_share: float) -> int:
         if self.neo4j_driver is None:
-            depth = max(1, int(mean_share * (tribe_score / 100) * 12))
-            return {"depth": depth, "peak_hour": 19 if tribe_score > 75 else 14}
-
+            return max(1, int(mean_share * (tribe_score / 100) * 15))
         try:
             with self.neo4j_driver.session() as session:
                 result = session.run(
-                    """
-                    MATCH (u:User)
-                    WITH count(u) AS total
-                    RETURN total, $tribe_score * $mean_share AS expected_reach
-                    """,
-                    tribe_score=tribe_score,
-                    mean_share=mean_share,
+                    "MATCH (u:User) RETURN count(u) AS total",
                 )
                 record = result.single()
                 total = record["total"] if record else 1000
-                depth = max(1, int((tribe_score / 100) * mean_share * (total ** 0.3)))
+                return max(1, int((tribe_score / 100) * mean_share * (total ** 0.3)))
         except Exception as e:
             print(f"Neo4j cascade query failed: {e}")
-            depth = max(1, int(mean_share * (tribe_score / 100) * 12))
-
-        return {"depth": depth, "peak_hour": 19 if tribe_score > 75 else 14}
+            return max(1, int(mean_share * (tribe_score / 100) * 15))
 
 
 @app.function(

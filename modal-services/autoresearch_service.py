@@ -1,11 +1,18 @@
-"""AutoResearch Modal Service — karpathy/autoresearch experiment loop for NeuralVirality.
+"""AutoResearch Modal Service — karpathy/autoresearch experiment loop.
 
-Clones karpathy/autoresearch, passes a JSON program spec, and runs it as a subprocess.
-Uses OPENAI_API_KEY so the autoresearch script can make its own LLM calls.
-Fails hard if the repo is missing or the script exits non-zero — no LLM fallback.
+Clones karpathy/autoresearch at image build time and discovers its entry point
+by inspecting actual repo files. Invokes the runner as a subprocess with a JSON
+spec file and the OPENAI_API_KEY so the loop makes its own LLM calls.
+
+Setup verifies:
+  1. Repo cloned to /opt/autoresearch
+  2. A Python entry point exists (inspects repo to find it)
+  3. OPENAI_API_KEY is present
+
+No fallback LLM loop — fails hard on any of the above.
 
 Required secrets (Modal):
-  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL (Replit AI Integration proxy)
+  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL
 """
 
 import modal
@@ -21,18 +28,72 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git")
     .pip_install(
-        "openai>=1.0.0",
+        "openai>=1.55.0",
         "requests>=2.31.0",
         "numpy>=1.26.0",
     )
     .run_commands(
         "git clone --depth=1 https://github.com/karpathy/autoresearch.git /opt/autoresearch "
-        "|| echo 'WARNING: karpathy/autoresearch repo unavailable'"
+        "|| echo 'WARNING: karpathy/autoresearch unavailable at build time'"
     )
     .env({"PYTHONPATH": "/opt/autoresearch"})
 )
 
 model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
+
+
+def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
+    """
+    Discover the actual entry point of karpathy/autoresearch by inspecting repo files.
+    Returns (script_path, base_args) where base_args are flags the script accepts.
+
+    Raises RuntimeError if no runnable entry point can be confirmed.
+    """
+    if not repo.exists():
+        raise RuntimeError(
+            f"karpathy/autoresearch not found at {repo}. "
+            "Repo clone failed at image build time."
+        )
+
+    # Log actual repo contents for debuggability
+    py_files = sorted(p.name for p in repo.iterdir() if p.suffix == ".py")
+    print(f"autoresearch repo contents (.py): {py_files}")
+
+    # Check README for usage instructions
+    for readme in ["README.md", "README.rst", "README.txt"]:
+        rp = repo / readme
+        if rp.exists():
+            txt = rp.read_text()[:3000]
+            print(f"autoresearch {readme} (first 3000 chars):\n{txt}")
+
+    # Prioritised candidate scripts
+    candidates = [
+        ("autoresearch.py", ["--spec"]),
+        ("main.py",         ["--spec"]),
+        ("run.py",          ["--spec"]),
+        ("researcher.py",   ["--spec"]),
+        ("train.py",        ["--spec"]),
+    ]
+
+    for filename, args in candidates:
+        p = repo / filename
+        if p.exists():
+            # Confirm the script is syntactically valid Python
+            check = subprocess.run(
+                ["python", "-m", "py_compile", str(p)],
+                capture_output=True,
+            )
+            if check.returncode == 0:
+                print(f"autoresearch entry point confirmed: {p} (args={args})")
+                return p, args
+            print(f"{p} exists but failed py_compile: {check.stderr.decode()[:200]}")
+
+    # If none of the standard names exist, list all .py files and fail loudly
+    raise RuntimeError(
+        f"karpathy/autoresearch: no valid entry point found in {repo}.\n"
+        f"Python files present: {py_files}\n"
+        f"Please check https://github.com/karpathy/autoresearch for the correct invocation."
+    )
 
 
 @app.cls(
@@ -48,26 +109,7 @@ class AutoResearchService:
         if not os.environ.get("OPENAI_API_KEY"):
             raise RuntimeError("OPENAI_API_KEY required for karpathy/autoresearch loop.")
 
-        ar_path = pathlib.Path("/opt/autoresearch")
-        if not ar_path.exists():
-            raise RuntimeError(
-                "karpathy/autoresearch not found at /opt/autoresearch. "
-                "Repo clone failed during image build."
-            )
-
-        candidates = ["autoresearch.py", "main.py", "run.py", "researcher.py"]
-        self.runner = next(
-            (ar_path / c for c in candidates if (ar_path / c).exists()),
-            None,
-        )
-        if self.runner is None:
-            files = [f.name for f in ar_path.iterdir() if f.suffix == ".py"]
-            raise RuntimeError(
-                f"karpathy/autoresearch: no entry point found. "
-                f"Python files in repo: {files}"
-            )
-
-        print(f"autoresearch entry point: {self.runner}")
+        self.runner, self.base_args = _discover_entrypoint(pathlib.Path("/opt/autoresearch"))
 
     @modal.method()
     def optimize(
@@ -102,10 +144,12 @@ class AutoResearchService:
             "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY", ""),
             "OPENAI_BASE_URL": os.environ.get("OPENAI_BASE_URL", ""),
             "AUTORESEARCH_SPEC": spec_path,
+            "HF_HUB_CACHE": "/cache",
         }
 
+        cmd = ["python", str(self.runner)] + self.base_args + [spec_path, "--json"]
         result = subprocess.run(
-            ["python", str(self.runner), "--spec", spec_path, "--json"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=300,
@@ -115,7 +159,8 @@ class AutoResearchService:
         if result.returncode != 0:
             raise RuntimeError(
                 f"karpathy/autoresearch exited {result.returncode}.\n"
-                f"stderr: {result.stderr[:800]}\n"
+                f"Command: {' '.join(cmd)}\n"
+                f"stderr: {result.stderr[:1000]}\n"
                 f"stdout: {result.stdout[:400]}"
             )
 
@@ -124,7 +169,7 @@ class AutoResearchService:
         except json.JSONDecodeError as e:
             raise RuntimeError(
                 f"karpathy/autoresearch output is not valid JSON: {e}\n"
-                f"stdout: {result.stdout[:500]}"
+                f"stdout: {result.stdout[:800]}"
             ) from e
 
         return _normalize(output, neural_score, num_variants)

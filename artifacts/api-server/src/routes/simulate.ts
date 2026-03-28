@@ -418,49 +418,58 @@ async function runSimulationPipeline(
     const contentType = upload?.contentType ?? "image";
     const contentUrl = upload?.url ?? null;
 
+    // Pipeline routing:
+    //   1. MODAL_TOKEN_ID set   → Modal GPU (TRIBE v2 + MiroFish + AutoResearch on GPU)
+    //   2. AI Integration key   → LLM approximation pipeline (validated Replit AI Integration)
+    //   3. DEMO_MODE=true       → Demo data (explicit opt-in, never auto-fallback in prod)
+    //   4. none configured      → hard failure (no silent fallback)
+
     if (process.env.MODAL_TOKEN_ID && upload) {
       await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
       await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
       await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
       result = await callModalServices(upload);
       inferenceMode = "gpu";
-    } else {
+    } else if (process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
       await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
-      let tribeOutput: TribeOutput;
-      let miroFishOutput: MiroFishOutput;
-      if (process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
-        tribeOutput = await runTribeStage(contentType, contentUrl);
-        await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
-        miroFishOutput = await runMiroFishStage(tribeOutput, contentType);
-        await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
-        const autoResearchOutput = await runAutoResearchStage(tribeOutput, miroFishOutput, contentType);
-        const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
-        const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
-          autoResearchOutput.optimizedViralityScore * 0.40 +
-          tribeOutput.attentionScore * 100 * 0.25 +
-          tribeOutput.rewardActivation * 100 * 0.20 +
-          miroFishOutput.propagationFactor * 100 * 0.15,
-        )));
-        result = {
-          neuralViralityScore,
-          predictedCtr: Math.round(autoResearchOutput.predictedCtr * 10) / 10,
-          predictedShareVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
-          shareProbability: Math.round(avgShareProb * 100) / 100,
-          viralityVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
-          sentimentScore: Math.round(miroFishOutput.sentimentScore * 100) / 100,
-          brainRegions: tribeOutput.brainRegions,
-          swarmPersonas: miroFishOutput.swarmPersonas,
-          contentVariants: autoResearchOutput.contentVariants,
-          tribeRawOutput: tribeOutput,
-          miroFishRawOutput: miroFishOutput,
-        };
-        inferenceMode = "ai-integrations";
-      } else {
-        await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running deterministic swarm simulation…");
-        await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking content optimization variants…");
-        result = await generateAIViralityAnalysis(contentType, contentUrl) as unknown as Record<string, unknown>;
-        inferenceMode = "demo";
-      }
+      const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
+      await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
+      const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
+      await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
+      const autoResearchOutput = await runAutoResearchStage(tribeOutput, miroFishOutput, contentType);
+      const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
+      const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
+        autoResearchOutput.optimizedViralityScore * 0.40 +
+        tribeOutput.attentionScore * 100 * 0.25 +
+        tribeOutput.rewardActivation * 100 * 0.20 +
+        miroFishOutput.propagationFactor * 100 * 0.15,
+      )));
+      result = {
+        neuralViralityScore,
+        predictedCtr: Math.round(autoResearchOutput.predictedCtr * 10) / 10,
+        predictedShareVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
+        shareProbability: Math.round(avgShareProb * 100) / 100,
+        viralityVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
+        sentimentScore: Math.round(miroFishOutput.sentimentScore * 100) / 100,
+        brainRegions: tribeOutput.brainRegions,
+        swarmPersonas: miroFishOutput.swarmPersonas,
+        contentVariants: autoResearchOutput.contentVariants,
+        tribeRawOutput: tribeOutput,
+        miroFishRawOutput: miroFishOutput,
+      };
+      inferenceMode = "ai-integrations";
+    } else if (process.env.DEMO_MODE === "true") {
+      await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running demo swarm simulation…");
+      await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking demo content variants…");
+      result = await generateAIViralityAnalysis(contentType, contentUrl) as unknown as Record<string, unknown>;
+      inferenceMode = "demo";
+    } else {
+      throw new Error(
+        "No inference backend configured. " +
+        "Set MODAL_TOKEN_ID (GPU pipeline), AI_INTEGRATIONS_OPENAI_BASE_URL (LLM pipeline), " +
+        "or DEMO_MODE=true (demo only). " +
+        "See README for deployment configuration."
+      );
     }
 
     result = { ...result, inferenceMode };
