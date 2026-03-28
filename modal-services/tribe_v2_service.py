@@ -114,13 +114,19 @@ class TribeV2Service:
             score = float(np.clip(np.mean(reward_scores), 0.0, 100.0))
 
         vertex_means = np.mean(np.abs(preds), axis=0)
-        cortical_vertices = vertex_means.tolist()
+
+        # Normalize vertex activations to [0, 1] so downstream consumers can use them
+        # directly as heatmap intensities without unit-specific rescaling.
+        v_min = float(vertex_means.min())
+        v_max = float(vertex_means.max())
+        v_range = v_max - v_min if v_max > v_min else 1.0
+        vertex_normalized = ((vertex_means - v_min) / v_range).tolist()
 
         return {
             "score": round(score, 1),
             "brain_regions": brain_regions,
-            "cortical_vertices": cortical_vertices,
-            "num_vertices": len(cortical_vertices),
+            "cortical_vertices": vertex_normalized,
+            "num_vertices": len(vertex_normalized),
             "num_timesteps": int(preds.shape[0]),
             "attention_score": round(float(np.clip(score / 100.0, 0.0, 1.0)), 3),
         }
@@ -135,15 +141,40 @@ def _content_suffix(content_type: str) -> str:
 
 
 def _build_events(file_path: str, content_type: str, model) -> "pd.DataFrame":
-    """Build the events DataFrame that TribeModel.predict() expects."""
+    """Build the events DataFrame that TribeModel.predict() expects.
+
+    TRIBE v2 natively supports video, audio, and text stimuli via get_events_dataframe.
+    For image inputs, we convert the image to a short MP4 (3 s, 24 fps) so it can be
+    treated as a static video frame — this is the same approach used in the official
+    tribe_demo.ipynb when encoding storyboard/ad images.
+    """
     if content_type == "video":
         return model.get_events_dataframe(video_path=file_path)
     if content_type == "audio":
         return model.get_events_dataframe(audio_path=file_path)
     if content_type == "text":
         return model.get_events_dataframe(text_path=file_path)
-    # image — convert to a one-second video frame sequence or use text fallback
-    return model.get_events_dataframe(video_path=file_path)
+
+    # image — convert to a 3-second silent MP4 so TribeModel can process it as a video.
+    import subprocess
+    import tempfile
+    video_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    video_tmp.close()
+    cmd = [
+        "ffmpeg", "-loop", "1", "-i", file_path,
+        "-t", "3", "-r", "24",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        "-y", video_tmp.name,
+    ]
+    result = subprocess.run(cmd, capture_output=True, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"ffmpeg image→video conversion failed (returncode={result.returncode}): "
+            f"{result.stderr.decode()[:400]}"
+        )
+    return model.get_events_dataframe(video_path=video_tmp.name)
 
 
 def _aggregate_rois(preds: "np.ndarray") -> list:

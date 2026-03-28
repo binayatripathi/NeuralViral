@@ -122,9 +122,9 @@ class TestMiroFishContract:
             "MiroFish runs a 20-persona archetype simulation."
         )
 
-    def test_hourly_cascade_present(self):
+    def test_cascade_timeline_present(self):
         r = self.get_response()
-        cascade = r.get("hourly_cascade", [])
+        cascade = r.get("cascade_timeline", [])
         assert len(cascade) >= 12, (
             f"Expected ≥12 hourly steps, got {len(cascade)}. "
             "MiroFish simulates a 24-step cascade."

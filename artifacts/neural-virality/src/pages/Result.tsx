@@ -220,7 +220,7 @@ export default function Result() {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Cortical surface SVG projection */}
                 <div className="flex flex-col justify-center">
-                  <CorticalSurface regions={res.brainRegions} />
+                  <CorticalSurface regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
                 </div>
                 {/* Radar chart — secondary angular summary */}
                 <div className="h-[280px]">

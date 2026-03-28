@@ -20,6 +20,7 @@ interface BrainRegion {
 
 interface CorticalSurfaceProps {
   regions: BrainRegion[];
+  numVertices?: number;
   width?: number;
   height?: number;
 }
@@ -57,7 +58,7 @@ function scoreToColor(score: number): string {
   }
 }
 
-export function CorticalSurface({ regions, width = 400, height = 300 }: CorticalSurfaceProps) {
+export function CorticalSurface({ regions, numVertices, width = 400, height = 300 }: CorticalSurfaceProps) {
   // Map region names to scores
   const scoreMap: Record<string, number> = {};
   for (const r of regions) {
@@ -192,6 +193,11 @@ export function CorticalSurface({ regions, width = 400, height = 300 }: Cortical
         />
         <span className="text-xs text-muted-foreground">100</span>
       </div>
+      {numVertices != null && numVertices > 0 && (
+        <p className="mt-1.5 text-[10px] text-muted-foreground text-center">
+          Derived from {numVertices.toLocaleString()} cortical vertices (TRIBE v2 GPU prediction)
+        </p>
+      )}
     </div>
   );
 }

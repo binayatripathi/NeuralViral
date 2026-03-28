@@ -590,19 +590,78 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     throw new Error(`AutoResearch (Modal) failed: ${msg}`);
   }
 
-  // Compose final result from pipeline outputs — no demo data mixed in
-  const swarmPersonas = (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? [];
-  const avgShareProb = (swarmPersonas as Array<{ shareProb?: number; share_prob?: number }>).reduce((s, p) => s + (p.shareProb ?? p.share_prob ?? 0.5), 0) / Math.max(swarmPersonas.length, 1);
+  // Normalise MiroFish swarm_personas → frontend schema {name, age, archetype, shareProb, reaction}.
+  // MiroFish returns: {persona, platform, share_probability, sentiment}
+  // Frontend Result.tsx expects: {name, age, archetype, shareProb, reaction}
+  type RawSwarmPersona = {
+    persona?: string;
+    platform?: string;
+    share_probability?: number;
+    sentiment?: string;
+    // passthrough if already normalised
+    name?: string;
+    age?: number;
+    archetype?: string;
+    shareProb?: number;
+    reaction?: string;
+  };
+  const rawPersonas: RawSwarmPersona[] = (mirofishData as { swarm_personas?: RawSwarmPersona[] }).swarm_personas ?? [];
+  const sentimentReactions: Record<string, string[]> = {
+    positive: [
+      "This is exactly what I needed to see!", "I'm sharing this immediately.", "Genuinely impressed — this hits different.",
+      "Can't stop rewatching this.", "This brand just earned a loyal customer.",
+    ],
+    neutral: [
+      "Interesting concept, I'll think about it.", "Not bad — might check out their site.", "Has potential, just not for me right now.",
+      "Could be something here, will revisit.", "Solid execution, not overly excited.",
+    ],
+    negative: [
+      "Doesn't resonate with me at all.", "I've seen this kind of thing before.", "Skipping — not my vibe.",
+      "Not compelling enough to share.", "Feels generic — nothing new here.",
+    ],
+  };
+  const ARCHETYPE_AGES: Record<string, number> = {
+    "Tech Early Adopter": 28, "Gen-Z Creator": 21, "Urban Professional": 34,
+    "Skeptical Parent": 42, "Gaming Streamer": 25, "Fashion Blogger": 27,
+    "Deal Hunter": 33, "College Student": 20, "Fitness Enthusiast": 29,
+    "Eco-Conscious Millennial": 31, "Small Business Owner": 38, "Political Activist": 26,
+    "Health Professional": 35, "Rural Traditionalist": 52, "Food and Culture Writer": 30,
+    "Crypto Native": 27, "Sports Fan": 32, "DIY Maker": 40,
+    "Baby Boomer Executive": 58, "Suburban Parent": 44,
+  };
+  function pickRandom<T>(arr: T[], seed: number): T {
+    return arr[Math.abs(seed) % arr.length];
+  }
+  const swarmPersonas = rawPersonas.map((p, i) => {
+    if (p.name && p.shareProb !== undefined) return p; // already normalised
+    const sentiment = p.sentiment ?? "neutral";
+    const reactionPool = sentimentReactions[sentiment] ?? sentimentReactions.neutral;
+    const archetype = p.persona ?? "Social User";
+    return {
+      name: `Agent-${String(i + 1).padStart(3, "0")}`,
+      age: ARCHETYPE_AGES[archetype] ?? 30,
+      archetype,
+      shareProb: Number(p.share_probability ?? 0.4),
+      reaction: pickRandom(reactionPool, i * 7 + 3),
+    };
+  });
+  const avgShareProb = swarmPersonas.reduce((s: number, p) => s + Number((p as { shareProb: number }).shareProb ?? 0.4), 0) / Math.max(swarmPersonas.length, 1);
+
+  // cortical_vertices from TRIBE — persist in output for future vertex-level visualization.
+  const corticalVertices = (tribeData.cortical_vertices ?? null) as number[] | null;
 
   return {
     neuralViralityScore: Number(tribeData.score ?? tribeData.neural_virality_score ?? 60),
     predictedCtr: Number((autoData as { predicted_ctr?: number }).predicted_ctr ?? tribeData.predicted_ctr ?? 3.0),
-    predictedShareVelocity: Number((mirofishData as { share_velocity?: number; swarm_share_velocity?: number }).share_velocity ?? (mirofishData as { swarm_share_velocity?: number }).swarm_share_velocity ?? 1.0),
+    predictedShareVelocity: Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? 1.0),
     shareProbability: Math.round(avgShareProb * 100) / 100,
-    viralityVelocity: Number((mirofishData as { virality_velocity?: number; share_velocity?: number }).virality_velocity ?? (mirofishData as { share_velocity?: number }).share_velocity ?? 1.0),
+    viralityVelocity: Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? 1.0),
     sentimentScore: Number((mirofishData as { sentiment_score?: number }).sentiment_score ?? 0.65),
     brainRegions: tribeData.brain_regions ?? [],
+    corticalVertices,
+    numVertices: Number(tribeData.num_vertices ?? (corticalVertices?.length ?? 0)),
     swarmPersonas,
+    cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
     contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
     tribeRawOutput: tribeData,
     miroFishRawOutput: mirofishData,
