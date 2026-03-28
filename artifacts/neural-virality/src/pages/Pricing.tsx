@@ -47,7 +47,15 @@ export default function Pricing() {
     }
   };
 
-  const proProduct = (productsData?.data as StripeProduct[] | undefined)?.[0];
+  // Select the NeuralVirality Pro product by name to avoid routing to the wrong plan
+  // when multiple Stripe products are active in the account.
+  const allProducts = productsData?.data as StripeProduct[] | undefined;
+  const proProduct = allProducts?.find(
+    (p) =>
+      p.name?.toLowerCase().includes("neuralvirality pro") ||
+      p.name?.toLowerCase().includes("neural virality pro") ||
+      p.name?.toLowerCase().includes("pro")
+  ) ?? allProducts?.[0];
   const proPrice = proProduct?.prices?.[0];
 
   return (

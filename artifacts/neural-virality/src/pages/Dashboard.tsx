@@ -30,8 +30,10 @@ export default function Dashboard() {
 
   const simulations = simsData?.simulations || [];
   const used = usageData?.used ?? 0;
-  const limit = usageData?.limit ?? 5;
-  const usagePercent = Math.min(100, (used / Math.max(1, limit)) * 100);
+  // limit is null for Pro (unlimited) — do not coerce to 5
+  const limit = usageData?.limit ?? null;
+  const isUnlimited = limit === null;
+  const usagePercent = isUnlimited ? 0 : Math.min(100, (used / Math.max(1, limit!)) * 100);
   const isFree = usageData?.tier === "free";
 
   return (
@@ -66,14 +68,19 @@ export default function Dashboard() {
             ) : (
               <div className="space-y-4">
                 <div className="flex justify-between items-end">
-                  <span className="text-3xl font-bold text-white">{used} <span className="text-base text-muted-foreground font-normal">/ {limit}</span></span>
+                  <span className="text-3xl font-bold text-white">
+                    {used}
+                    <span className="text-base text-muted-foreground font-normal">
+                      {isUnlimited ? " / Unlimited" : ` / ${limit}`}
+                    </span>
+                  </span>
                   <Badge variant={isFree ? "secondary" : "default"} className="uppercase text-[10px] tracking-wider font-bold">
                     {usageData?.tier} Plan
                   </Badge>
                 </div>
-                <Progress value={usagePercent} className="h-2" />
+                {!isUnlimited && <Progress value={usagePercent} className="h-2" />}
                 
-                {isFree && used >= limit && (
+                {isFree && !isUnlimited && used >= limit! && (
                   <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg mt-4 flex items-start gap-3 text-sm">
                     <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
                     <div>

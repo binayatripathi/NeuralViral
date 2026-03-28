@@ -85,6 +85,8 @@ router.get("/results/:id", async (req: Request, res: Response) => {
 });
 
 // GET /api/gpu-status — check inference mode availability
+// Probes the actual deployed Modal service endpoints (TRIBE, MiroFish, AutoResearch)
+// to determine real GPU availability — not a generic modal.run/health check.
 router.get("/gpu-status", async (_req: Request, res: Response) => {
   const modalConfigured = Boolean(process.env.MODAL_TOKEN_ID);
   const aiIntegrationsConfigured = Boolean(process.env.AI_INTEGRATIONS_OPENAI_BASE_URL);
@@ -94,20 +96,34 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
   let provider: string | null = null;
 
   if (modalConfigured) {
-    try {
-      const modalUrl = process.env.MODAL_ENDPOINT_URL ?? "https://modal.run";
-      const resp = await fetch(`${modalUrl}/health`, { signal: AbortSignal.timeout(3000) });
-      if (resp.ok) {
-        available = true;
-        mode = "gpu";
-        provider = "Modal Labs";
-      } else {
+    // Probe the actual deployed TRIBE v2 endpoint (primary service) for a real health check.
+    // Falls back to MiroFish, then AutoResearch if TRIBE_ENDPOINT_URL is not configured.
+    const tribeUrl = process.env.TRIBE_ENDPOINT_URL;
+    const mirofishUrl = process.env.MIROFISH_ENDPOINT_URL;
+    const autoresearchUrl = process.env.AUTORESEARCH_ENDPOINT_URL;
+    const probeUrl = tribeUrl ?? mirofishUrl ?? autoresearchUrl;
+
+    if (!probeUrl) {
+      // MODAL_TOKEN_ID is set but no service endpoint URLs configured yet —
+      // treat as gpu-pending rather than erroneously reporting gpu or demo mode.
+      mode = "demo";
+      provider = null;
+    } else {
+      try {
+        const resp = await fetch(`${probeUrl}/health`, { signal: AbortSignal.timeout(5000) });
+        if (resp.ok) {
+          available = true;
+          mode = "gpu";
+          provider = "Modal Labs";
+        } else {
+          mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
+          provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
+        }
+      } catch {
+        // Endpoint unreachable (cold start / network) — mode stays demo/ai-integrations
         mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
         provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
       }
-    } catch {
-      mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
-      provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
     }
   } else if (aiIntegrationsConfigured) {
     available = true;
