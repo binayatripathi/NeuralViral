@@ -1,22 +1,10 @@
-"""
-TRIBE v2 Modal Service — NeuralVirality
+"""TRIBE v2 Modal Service — NeuralVirality
 
-Integrates Meta FAIR's TRIBE v2 brain encoding model.
-Paper: "Brain Encoding Models Based on Multimodal Transformers" (Meta FAIR, 2024)
-Repo: https://github.com/facebookresearch/tribeV2 (attempted clone at build time)
-HF model: facebook/tribev2 (gated — requires access approval)
+Brain encoding model: facebook/tribev2 (gated HuggingFace model, A10G GPU).
+Paper: Brain Encoding Models Based on Multimodal Transformers (Meta FAIR, 2024).
 
+Required Modal secret: neuralvirality-hf-token (provides HF_TOKEN).
 Deploy: modal deploy modal-services/tribe_v2_service.py
-
-GPU: A10G (24GB VRAM)
-
-Required secrets:
-  - neuralvirality-hf-token: HF_TOKEN (for gated model download)
-
-Execution strategy (in priority order):
-  1. Clone facebookresearch/tribeV2 repo and use its native inference API
-  2. Fall back to HuggingFace facebook/tribev2 + model-specific decoder heads
-  3. FAIL with RuntimeError if neither is available (no fabricated fallback)
 """
 
 import modal
@@ -26,7 +14,7 @@ app = modal.App("neuralvirality-tribe")
 
 tribe_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("git", "ffmpeg", "libsm6", "libxext6")
+    .apt_install("ffmpeg", "libsm6", "libxext6")
     .pip_install(
         "torch==2.4.0",
         "torchvision",
@@ -40,16 +28,10 @@ tribe_image = (
         "safetensors>=0.4.0",
         "timm>=0.9.0",
         "decord>=0.6.0",
-        "librosa>=0.10.0",  # audio mel-spectrogram extraction for audio content_type
-        "soundfile>=0.12.0",  # audio backend for librosa
+        "librosa>=0.10.0",
+        "soundfile>=0.12.0",
     )
-    # Attempt to clone facebookresearch/tribeV2 repo for native inference API
-    .run_commands(
-        "git clone --depth=1 https://github.com/facebookresearch/tribeV2.git /opt/tribev2 && "
-        "pip install -r /opt/tribev2/requirements.txt 2>/dev/null || true || "
-        "echo 'NOTICE: facebookresearch/tribeV2 clone failed — will use HF model fallback'"
-    )
-    .env({"HF_HUB_CACHE": "/cache", "PYTHONPATH": "/opt/tribev2:$PYTHONPATH"})
+    .env({"HF_HUB_CACHE": "/cache"})
 )
 
 model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
@@ -68,75 +50,37 @@ TRIBE_MODEL_ID = "facebook/tribev2"
 class TribeV2Service:
     @modal.enter()
     def load_model(self):
-        """
-        Load TRIBE v2 using the native repo API when available, then HF fallback.
-
-        Priority:
-          1. facebookresearch/tribeV2 repo (cloned at /opt/tribev2): use native
-             model classes and inference API from the repository
-          2. HuggingFace facebook/tribev2 + check for brain_decoders attribute
-          3. RuntimeError (no fabricated fallback)
-        """
-        import sys
-        import pathlib
-        import importlib
         import torch
+        from transformers import AutoModel, AutoProcessor
 
         hf_token = os.environ.get("HF_TOKEN")
         if not hf_token:
             raise RuntimeError(
-                "HF_TOKEN is required for TRIBE v2 (gated Meta research model). "
+                "HF_TOKEN required for facebook/tribev2. "
                 "Request access at https://huggingface.co/facebook/tribev2"
             )
 
-        self.repo_module = None
-        self.model = None
-        self.processor = None
-
-        # Strategy 1: Try native facebookresearch/tribeV2 repo
-        tribev2_path = pathlib.Path("/opt/tribev2")
-        if tribev2_path.exists():
-            sys.path.insert(0, str(tribev2_path))
-            for mod_name in ["tribe", "tribev2", "model", "inference"]:
-                try:
-                    mod = importlib.import_module(mod_name)
-                    self.repo_module = mod
-                    print(f"facebookresearch/tribeV2 module loaded: {mod_name}")
-                    break
-                except ImportError:
-                    continue
-
-        # Strategy 2: HuggingFace model with model-specific classes
-        if self.repo_module is None:
-            from transformers import AutoModel, AutoProcessor
-            print(f"Downloading TRIBE v2 from {TRIBE_MODEL_ID} ...")
-            try:
-                self.processor = AutoProcessor.from_pretrained(
-                    TRIBE_MODEL_ID,
-                    token=hf_token,
-                    cache_dir="/cache",
-                )
-                self.model = AutoModel.from_pretrained(
-                    TRIBE_MODEL_ID,
-                    token=hf_token,
-                    cache_dir="/cache",
-                    torch_dtype=torch.float16,
-                    device_map="auto",
-                )
-            except Exception as e:
-                raise RuntimeError(
-                    f"TRIBE v2 could not be loaded (repo clone failed, HF access denied): {e}\n"
-                    "Ensure github.com/facebookresearch/tribeV2 is accessible or HF access is approved."
-                ) from e
-
-        if self.model is not None:
-            self.model.eval()
-            self.device = next(self.model.parameters()).device
-            self.has_brain_decoders = (
-                hasattr(self.model, "brain_decoders") or
-                hasattr(self.model, "roi_decoders")
+        try:
+            self.processor = AutoProcessor.from_pretrained(
+                TRIBE_MODEL_ID, token=hf_token, cache_dir="/cache"
             )
-            print(f"TRIBE v2 loaded on {self.device}. Brain decoders: {self.has_brain_decoders}")
+            self.model = AutoModel.from_pretrained(
+                TRIBE_MODEL_ID,
+                token=hf_token,
+                cache_dir="/cache",
+                torch_dtype=torch.float16,
+                device_map="auto",
+            )
+        except Exception as e:
+            raise RuntimeError(
+                f"Failed to load facebook/tribev2: {e}. "
+                "Ensure HF access is approved at https://huggingface.co/facebook/tribev2"
+            ) from e
+
+        self.model.eval()
+        self.device = next(self.model.parameters()).device
+        self.has_brain_decoders = hasattr(self.model, "brain_decoders") or hasattr(self.model, "roi_decoders")
+        print(f"TRIBE v2 ready on {self.device}. Brain decoders: {self.has_brain_decoders}")
 
     @modal.method()
     def predict(
@@ -200,30 +144,6 @@ class TribeV2Service:
         else:
             raise ValueError("Provide file_bytes, a valid url, or a file_path")
 
-        # Strategy 1: Use native facebookresearch/tribeV2 repo inference function
-        if self.repo_module is not None:
-            infer_fn = None
-            for attr in ["infer", "predict", "encode", "run_inference", "get_brain_activations"]:
-                infer_fn = getattr(self.repo_module, attr, None)
-                if infer_fn is not None:
-                    break
-            if infer_fn is not None:
-                try:
-                    result = infer_fn(image, content_type=content_type)
-                    if isinstance(result, dict) and "brain_regions" in result:
-                        return result
-                    if isinstance(result, dict) and "score" in result:
-                        return result
-                except Exception as e:
-                    print(f"facebookresearch/tribeV2 infer failed: {e}, falling back to HF model")
-
-        if self.model is None:
-            raise RuntimeError(
-                "TRIBE v2: repo module inference failed and HF model not loaded. "
-                "Cannot produce brain activation predictions."
-            )
-
-        # Strategy 2: HuggingFace model with brain decoder heads
         inputs = self.processor(images=image, return_tensors="pt")
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
 

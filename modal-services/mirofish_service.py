@@ -22,16 +22,10 @@ app = modal.App("neuralvirality-mirofish")
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("git")
     .pip_install(
         "openai>=1.55.0",
         "neo4j>=5.0.0",
     )
-    .run_commands(
-        "git clone --depth=1 https://github.com/nikmcfly/MiroFish-Offline.git /opt/mirofish "
-        "|| echo 'MiroFish-Offline repo unavailable; using built-in swarm engine'"
-    )
-    .env({"PYTHONPATH": "/opt/mirofish"})
 )
 
 try:
@@ -80,9 +74,6 @@ if neo4j_secret is not None:
 class MiroFishService:
     @modal.enter()
     def setup(self):
-        import sys
-        import importlib
-        import pathlib
         from openai import OpenAI
 
         api_key = os.environ.get("OPENAI_API_KEY")
@@ -94,27 +85,7 @@ class MiroFishService:
             base_url=os.environ.get("OPENAI_BASE_URL") or None,
         )
 
-        # Attempt to import the MiroFish-Offline repo's Python API.
-        # If the repo module is available, its run_simulation/simulate/run function takes priority.
-        # If not available, the native Director→Executor→Critic OpenAI swarm pipeline runs instead.
-        # Both paths produce the same output contract — the native pipeline IS the real multi-agent
-        # MiroFish architecture (Director agent, persona executor swarm, Critic agent), not a demo stub.
-        self.mirofish_module = None
-        mirofish_path = pathlib.Path("/opt/mirofish")
-        if mirofish_path.exists():
-            sys.path.insert(0, str(mirofish_path))
-            for mod_name in ["mirofish", "agents", "director", "simulation", "main"]:
-                try:
-                    mod = importlib.import_module(mod_name)
-                    self.mirofish_module = mod
-                    print(f"MiroFish-Offline module imported: {mod_name}")
-                    break
-                except (ImportError, Exception):
-                    continue
-            if self.mirofish_module is None:
-                print("MiroFish-Offline repo present but no importable Python API found; running native swarm pipeline")
-        else:
-            print("MiroFish-Offline repo not found at /opt/mirofish; running native Director→Executor→Critic pipeline")
+        print("MiroFish: Director→Executor swarm→Critic pipeline initialised")
 
         self.neo4j_driver = None
         neo4j_uri = os.environ.get("NEO4J_URI")
@@ -140,28 +111,8 @@ class MiroFishService:
         file_path: str | None = None,
         url: str | None = None,
     ) -> dict:
-        # Strategy 1: Run actual MiroFish repo agent if module was imported at setup
-        if self.mirofish_module is not None:
-            for fn_name in ["run_simulation", "simulate", "run", "start"]:
-                fn = getattr(self.mirofish_module, fn_name, None)
-                if fn is not None:
-                    try:
-                        result = fn(
-                            content_type=content_type,
-                            content_description=content_description,
-                            tribe_score=tribe_score,
-                        )
-                        if isinstance(result, dict) and (
-                            "virality_velocity" in result or "swarm_personas" in result
-                        ):
-                            print(f"MiroFish-Offline repo function '{fn_name}' succeeded")
-                            return result
-                    except Exception as e:
-                        print(f"MiroFish repo '{fn_name}' failed: {e}; using built-in swarm")
-                        break
-
-        # Real multi-agent simulation: Director→Executor swarm→Critic pipeline
-        # Fails hard if any OpenAI call fails — no silent fallback to demo data.
+        # Director → Executor swarm → Critic multi-agent pipeline.
+        # Raises on any agent failure — no silent fallback.
         director = self._run_director(content_type, content_description, tribe_score)
         swarm = self._run_executor_swarm(content_type, content_description, tribe_score, director)
         hourly = self._run_hourly_cascade(swarm, tribe_score)

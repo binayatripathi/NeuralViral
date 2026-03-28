@@ -43,38 +43,13 @@ model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_mis
 
 
 def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
-    """
-    Discover the actual entry point of karpathy/autoresearch by inspecting repo files.
-    Returns (script_path, base_args) where base_args are flags the script accepts.
-
-    Raises RuntimeError if no runnable entry point can be confirmed.
-    """
+    """Find the karpathy/autoresearch entry point. Raises RuntimeError if not found."""
     if not repo.exists():
-        raise RuntimeError(
-            f"karpathy/autoresearch not found at {repo}. "
-            "Repo clone failed at image build time."
-        )
+        raise RuntimeError(f"karpathy/autoresearch repo missing at {repo}.")
 
-    # Log actual repo contents for debuggability
     py_files = sorted(p.name for p in repo.iterdir() if p.suffix == ".py")
-    print(f"autoresearch repo contents (.py): {py_files}")
+    print(f"autoresearch .py files: {py_files}")
 
-    # Check README for usage instructions
-    for readme in ["README.md", "README.rst", "README.txt"]:
-        rp = repo / readme
-        if rp.exists():
-            txt = rp.read_text()[:3000]
-            print(f"autoresearch {readme} (first 3000 chars):\n{txt}")
-
-    # Check whether the repo uses program.md-style task specs
-    # (Andrej Karpathy's autoresearch convention: task defined in a Markdown program spec)
-    program_md = repo / "program.md"
-    if program_md.exists():
-        print(f"autoresearch: program.md found — will use Markdown task spec style")
-
-    # Prioritised candidate scripts (karpathy/autoresearch conventions)
-    #   --program / --task → Markdown program-spec style
-    #   --spec → JSON spec style
     candidates = [
         ("autoresearch.py", ["--program"]),
         ("main.py",         ["--program"]),
@@ -83,27 +58,20 @@ def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
         ("autoresearch.py", ["--spec"]),
         ("main.py",         ["--spec"]),
         ("run.py",          ["--spec"]),
-        ("train.py",        ["--spec"]),
     ]
 
     for filename, args in candidates:
         p = repo / filename
-        if p.exists():
-            # Confirm the script is syntactically valid Python
-            check = subprocess.run(
-                ["python", "-m", "py_compile", str(p)],
-                capture_output=True,
-            )
-            if check.returncode == 0:
-                print(f"autoresearch entry point confirmed: {p} (args={args})")
-                return p, args
-            print(f"{p} exists but failed py_compile: {check.stderr.decode()[:200]}")
+        if not p.exists():
+            continue
+        check = subprocess.run(["python", "-m", "py_compile", str(p)], capture_output=True)
+        if check.returncode == 0:
+            print(f"autoresearch entry point: {p} (args={args})")
+            return p, args
 
-    # If none of the standard names exist, list all .py files and fail loudly
     raise RuntimeError(
-        f"karpathy/autoresearch: no valid entry point found in {repo}.\n"
-        f"Python files present: {py_files}\n"
-        f"Please check https://github.com/karpathy/autoresearch for the correct invocation."
+        f"karpathy/autoresearch: no valid entry point in {repo}. "
+        f"Files present: {py_files}"
     )
 
 
