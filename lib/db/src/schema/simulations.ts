@@ -28,7 +28,27 @@ export const simulationsTable = pgTable("simulations", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 
+export const simulationResultsTable = pgTable("simulation_results", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  simulationId: varchar("simulation_id").notNull(),
+  inferenceMode: varchar("inference_mode").notNull().default("demo"),
+  result: jsonb("result").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const usageEventsTable = pgTable("usage_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull(),
+  simulationId: varchar("simulation_id"),
+  eventType: varchar("event_type").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Upload = typeof uploadsTable.$inferSelect;
 export type InsertUpload = typeof uploadsTable.$inferInsert;
 export type Simulation = typeof simulationsTable.$inferSelect;
 export type InsertSimulation = typeof simulationsTable.$inferInsert;
+export type SimulationResult = typeof simulationResultsTable.$inferSelect;
+export type InsertSimulationResult = typeof simulationResultsTable.$inferInsert;
+export type UsageEvent = typeof usageEventsTable.$inferSelect;
+export type InsertUsageEvent = typeof usageEventsTable.$inferInsert;

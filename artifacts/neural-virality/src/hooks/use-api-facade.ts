@@ -7,24 +7,28 @@ import {
   useListSimulations, 
   useGetSimulation, 
   useGetSimulationStatus, 
+  useGetSimulationResult,
   useRunSimulation, 
   useUploadContent,
   useGetUsage,
   useGetProductsWithPrices,
   useCreateCheckoutSession,
   useGetUserSubscription,
-  useCreatePortalSession
+  useCreatePortalSession,
+  useGetGpuStatus,
 } from "@workspace/api-client-react";
 
 export {
   useListSimulations, 
   useGetSimulation, 
   useGetSimulationStatus, 
+  useGetSimulationResult,
   useRunSimulation, 
   useUploadContent,
   useGetUsage,
   useGetProductsWithPrices,
   useCreateCheckoutSession,
   useGetUserSubscription,
-  useCreatePortalSession
+  useCreatePortalSession,
+  useGetGpuStatus,
 };

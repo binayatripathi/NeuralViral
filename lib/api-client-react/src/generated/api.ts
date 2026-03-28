@@ -22,6 +22,7 @@ import type {
   ExchangeMobileAuthorizationCodeBody,
   ExchangeMobileAuthorizationCodeResponse,
   GetCurrentAuthUserResponse,
+  GpuStatus,
   HealthStatus,
   ListSimulationsResponse,
   LogoutMobileSessionResponse,
@@ -706,6 +707,168 @@ export function useGetSimulation<
   },
 ): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getGetSimulationQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Get completed simulation result by ID (public alias for sharing)
+ */
+export const getGetSimulationResultUrl = (id: string) => {
+  return `/api/results/${id}`;
+};
+
+export const getSimulationResult = async (
+  id: string,
+  options?: RequestInit,
+): Promise<SimulationDetail> => {
+  return customFetch<SimulationDetail>(getGetSimulationResultUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetSimulationResultQueryKey = (id: string) => {
+  return [`/api/results/${id}`] as const;
+};
+
+export const getGetSimulationResultQueryOptions = <
+  TData = Awaited<ReturnType<typeof getSimulationResult>>,
+  TError = ErrorType<void>,
+>(
+  id: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getSimulationResult>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetSimulationResultQueryKey(id);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getSimulationResult>>
+  > = ({ signal }) => getSimulationResult(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getSimulationResult>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetSimulationResultQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getSimulationResult>>
+>;
+export type GetSimulationResultQueryError = ErrorType<void>;
+
+/**
+ * @summary Get completed simulation result by ID (public alias for sharing)
+ */
+
+export function useGetSimulationResult<
+  TData = Awaited<ReturnType<typeof getSimulationResult>>,
+  TError = ErrorType<void>,
+>(
+  id: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getSimulationResult>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetSimulationResultQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Check GPU inference availability (Modal Labs connectivity)
+ */
+export const getGetGpuStatusUrl = () => {
+  return `/api/gpu-status`;
+};
+
+export const getGpuStatus = async (
+  options?: RequestInit,
+): Promise<GpuStatus> => {
+  return customFetch<GpuStatus>(getGetGpuStatusUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetGpuStatusQueryKey = () => {
+  return [`/api/gpu-status`] as const;
+};
+
+export const getGetGpuStatusQueryOptions = <
+  TData = Awaited<ReturnType<typeof getGpuStatus>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getGpuStatus>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetGpuStatusQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getGpuStatus>>> = ({
+    signal,
+  }) => getGpuStatus({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getGpuStatus>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetGpuStatusQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getGpuStatus>>
+>;
+export type GetGpuStatusQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Check GPU inference availability (Modal Labs connectivity)
+ */
+
+export function useGetGpuStatus<
+  TData = Awaited<ReturnType<typeof getGpuStatus>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getGpuStatus>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetGpuStatusQueryOptions(options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

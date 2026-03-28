@@ -7,6 +7,7 @@
  */
 import type { BrainRegion } from "./brainRegion";
 import type { ContentVariant } from "./contentVariant";
+import type { SimulationResultInferenceMode } from "./simulationResultInferenceMode";
 import type { SimulationResultMiroFishRawOutput } from "./simulationResultMiroFishRawOutput";
 import type { SimulationResultTribeRawOutput } from "./simulationResultTribeRawOutput";
 import type { SwarmPersona } from "./swarmPersona";
@@ -21,6 +22,7 @@ export interface SimulationResult {
   shareProbability: number;
   sentimentScore: number;
   contentVariants: ContentVariant[];
+  inferenceMode?: SimulationResultInferenceMode;
   tribeRawOutput?: SimulationResultTribeRawOutput;
   miroFishRawOutput?: SimulationResultMiroFishRawOutput;
 }

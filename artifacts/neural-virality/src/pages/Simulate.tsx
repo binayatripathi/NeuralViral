@@ -1,16 +1,24 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useDropzone } from "react-dropzone";
 import { motion, AnimatePresence } from "framer-motion";
-import { UploadCloud, Link as LinkIcon, AlertTriangle, ArrowRight, CheckCircle2, Zap, Brain } from "lucide-react";
+import { UploadCloud, Link as LinkIcon, ArrowRight, CheckCircle2, Zap, Brain, Cpu, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
-import { useUploadContent, useRunSimulation, useGetSimulationStatus } from "@/hooks/use-api-facade";
+import { useUploadContent, useRunSimulation, useGetGpuStatus } from "@/hooks/use-api-facade";
 import { useToast } from "@/hooks/use-toast";
+
+interface SseEvent {
+  status?: string;
+  progress?: number;
+  currentStep?: string | null;
+  result?: unknown;
+  error?: string;
+}
 
 export default function Simulate() {
   const [, setLocation] = useLocation();
@@ -26,33 +34,45 @@ export default function Simulate() {
   
   const [step, setStep] = useState<"input" | "uploading" | "simulating">("input");
   const [simulationId, setSimulationId] = useState<string | null>(null);
-  const [shouldPoll, setShouldPoll] = useState(false);
+  const [sseStatus, setSseStatus] = useState<SseEvent>({});
+  const esRef = useRef<EventSource | null>(null);
 
   const uploadMutation = useUploadContent();
   const runMutation = useRunSimulation();
-
-  const { data: statusData } = useGetSimulationStatus(simulationId || "", {
-    query: {
-      queryKey: ["simulationStatus", simulationId || ""],
-      enabled: shouldPoll && !!simulationId,
-      refetchInterval: shouldPoll ? 2000 : false,
-    },
-  });
+  const { data: gpuStatus } = useGetGpuStatus({});
 
   useEffect(() => {
-    if (statusData?.status === 'completed') {
-      setShouldPoll(false);
-      setTimeout(() => setLocation(`/results/${simulationId}`), 1000);
-    } else if (statusData?.status === 'failed') {
-      setShouldPoll(false);
-      setStep("input");
-      toast({
-        title: "Simulation Failed",
-        description: statusData.error || "An unknown error occurred",
-        variant: "destructive"
-      });
-    }
-  }, [statusData?.status, simulationId, setLocation, toast, statusData?.error]);
+    if (!simulationId || step !== "simulating") return;
+    const baseUrl = (import.meta.env.BASE_URL as string).replace(/\/$/, "");
+    const es = new EventSource(`${baseUrl}/api/simulations/${simulationId}/stream`);
+    esRef.current = es;
+
+    es.onmessage = (evt: MessageEvent<string>) => {
+      const data: SseEvent = JSON.parse(evt.data);
+      setSseStatus(data);
+      if (data.status === "completed") {
+        es.close();
+        setTimeout(() => setLocation(`/results/${simulationId}`), 800);
+      } else if (data.status === "failed") {
+        es.close();
+        setStep("input");
+        toast({
+          title: "Simulation Failed",
+          description: data.error ?? "An unknown error occurred",
+          variant: "destructive",
+        });
+      }
+    };
+
+    es.onerror = () => {
+      es.close();
+    };
+
+    return () => {
+      es.close();
+      esRef.current = null;
+    };
+  }, [simulationId, step, setLocation, toast]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop: (acceptedFiles) => setFile(acceptedFiles[0]),
@@ -84,7 +104,6 @@ export default function Simulate() {
       setStep("simulating");
       const simRes = await runMutation.mutateAsync({ data: { uploadId, isDemo: isDemoMode }});
       setSimulationId(simRes.simulationId);
-      setShouldPoll(true);
 
     } catch (err: unknown) {
       setStep("input");
@@ -234,16 +253,27 @@ export default function Simulate() {
               <div className="max-w-md mx-auto mt-8 space-y-4">
                 <div className="flex justify-between text-sm font-medium">
                   <span className="text-primary">
-                    {step === "uploading" ? "Uploading" : statusData?.currentStep || "Initializing..."}
+                    {step === "uploading" ? "Uploading" : (sseStatus.currentStep ?? "Initializing...")}
                   </span>
                   <span className="text-muted-foreground">
-                    {step === "uploading" ? "0%" : `${statusData?.progress || 0}%`}
+                    {step === "uploading" ? "0%" : `${sseStatus.progress ?? 0}%`}
                   </span>
                 </div>
                 <Progress 
-                  value={step === "uploading" ? 10 : (statusData?.progress || 0)} 
+                  value={step === "uploading" ? 10 : (sseStatus.progress ?? 0)} 
                   className="h-2 bg-white/10 [&>div]:bg-gradient-to-r [&>div]:from-primary [&>div]:to-accent" 
                 />
+                {gpuStatus && (
+                  <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground pt-2">
+                    {gpuStatus.mode === "gpu" ? (
+                      <><Cpu className="w-3 h-3 text-green-400" /><span className="text-green-400">GPU Inference — Modal Labs</span></>
+                    ) : gpuStatus.mode === "ai-integrations" ? (
+                      <><Sparkles className="w-3 h-3 text-blue-400" /><span className="text-blue-400">AI Analysis — Replit AI Integrations</span></>
+                    ) : (
+                      <><Zap className="w-3 h-3 text-yellow-400" /><span className="text-yellow-400">Demo Mode</span></>
+                    )}
+                  </div>
+                )}
               </div>
             </motion.div>
           )}

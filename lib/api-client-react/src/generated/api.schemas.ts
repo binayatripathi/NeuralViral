@@ -95,6 +95,30 @@ export interface ContentVariant {
   improvements: string[];
 }
 
+export type GpuStatusMode = (typeof GpuStatusMode)[keyof typeof GpuStatusMode];
+
+export const GpuStatusMode = {
+  gpu: "gpu",
+  "ai-integrations": "ai-integrations",
+  demo: "demo",
+} as const;
+
+export interface GpuStatus {
+  available: boolean;
+  mode: GpuStatusMode;
+  provider?: string | null;
+}
+
+export type SimulationResultInferenceMode =
+  | (typeof SimulationResultInferenceMode)[keyof typeof SimulationResultInferenceMode]
+  | null;
+
+export const SimulationResultInferenceMode = {
+  gpu: "gpu",
+  "ai-integrations": "ai-integrations",
+  demo: "demo",
+} as const;
+
 export type SimulationResultTribeRawOutput = { [key: string]: unknown } | null;
 
 export type SimulationResultMiroFishRawOutput = {
@@ -111,6 +135,7 @@ export interface SimulationResult {
   shareProbability: number;
   sentimentScore: number;
   contentVariants: ContentVariant[];
+  inferenceMode?: SimulationResultInferenceMode;
   tribeRawOutput?: SimulationResultTribeRawOutput;
   miroFishRawOutput?: SimulationResultMiroFishRawOutput;
 }

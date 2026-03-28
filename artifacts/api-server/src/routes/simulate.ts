@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { db, simulationsTable, uploadsTable, usersTable } from "@workspace/db";
+import { db, simulationsTable, uploadsTable, usersTable, simulationResultsTable, usageEventsTable } from "@workspace/db";
 import { eq, desc, inArray } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
@@ -183,7 +183,14 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       })
       .returning();
 
-    // Kick off async simulation pipeline (fire and forget)
+    if (!isDemo && req.user?.id) {
+      await db.insert(usageEventsTable).values({
+        userId: req.user.id,
+        simulationId: simulation.id,
+        eventType: "simulation_started",
+      });
+    }
+
     runSimulationPipeline(simulation.id, resolvedUploadId).catch((err) => {
       console.error(`Simulation ${simulation.id} pipeline error:`, err);
     });
@@ -397,19 +404,37 @@ async function runSimulationPipeline(
     await delay(1000);
 
     let result: Record<string, unknown>;
+    let inferenceMode: "gpu" | "ai-integrations" | "demo";
+
     if (process.env.MODAL_TOKEN_ID && upload) {
       result = await callModalServices(upload);
+      inferenceMode = "gpu";
+    } else if (process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
+      result = await generateAIViralityAnalysis(
+        upload?.contentType ?? "image",
+        upload?.url,
+      ) as unknown as Record<string, unknown>;
+      inferenceMode = "ai-integrations";
     } else {
       result = await generateAIViralityAnalysis(
         upload?.contentType ?? "image",
         upload?.url,
       ) as unknown as Record<string, unknown>;
+      inferenceMode = "demo";
     }
+
+    result = { ...result, inferenceMode };
 
     await db
       .update(simulationsTable)
       .set({ status: "completed", progress: 100, result, currentStep: null })
       .where(eq(simulationsTable.id, simulationId));
+
+    await db.insert(simulationResultsTable).values({
+      simulationId,
+      inferenceMode,
+      result,
+    });
   } catch (err) {
     console.error("Pipeline error:", err);
     await db

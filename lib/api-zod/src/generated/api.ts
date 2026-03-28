@@ -126,6 +126,9 @@ export const ListSimulationsResponse = zod.object({
                 improvements: zod.array(zod.string()),
               }),
             ),
+            inferenceMode: zod
+              .enum(["gpu", "ai-integrations", "demo"])
+              .nullish(),
             tribeRawOutput: zod.object({}).passthrough().nullish(),
             miroFishRawOutput: zod.object({}).passthrough().nullish(),
           }),
@@ -183,12 +186,78 @@ export const GetSimulationResponse = zod.object({
             improvements: zod.array(zod.string()),
           }),
         ),
+        inferenceMode: zod.enum(["gpu", "ai-integrations", "demo"]).nullish(),
         tribeRawOutput: zod.object({}).passthrough().nullish(),
         miroFishRawOutput: zod.object({}).passthrough().nullish(),
       }),
       zod.null(),
     ])
     .optional(),
+});
+
+/**
+ * @summary Get completed simulation result by ID (public alias for sharing)
+ */
+export const GetSimulationResultParams = zod.object({
+  id: zod.coerce.string(),
+});
+
+export const GetSimulationResultResponse = zod.object({
+  id: zod.string(),
+  status: zod.string(),
+  createdAt: zod.string(),
+  contentType: zod.string(),
+  filename: zod.string().nullish(),
+  url: zod.string().nullish(),
+  result: zod
+    .union([
+      zod.object({
+        neuralViralityScore: zod.number(),
+        predictedCtr: zod.number(),
+        predictedShareVelocity: zod.number(),
+        brainRegions: zod.array(
+          zod.object({
+            name: zod.string(),
+            score: zod.number(),
+            category: zod.string(),
+          }),
+        ),
+        swarmPersonas: zod.array(
+          zod.object({
+            name: zod.string(),
+            age: zod.number(),
+            archetype: zod.string(),
+            reaction: zod.string(),
+            shareProb: zod.number(),
+          }),
+        ),
+        viralityVelocity: zod.number(),
+        shareProbability: zod.number(),
+        sentimentScore: zod.number(),
+        contentVariants: zod.array(
+          zod.object({
+            rank: zod.number(),
+            description: zod.string(),
+            score: zod.number(),
+            improvements: zod.array(zod.string()),
+          }),
+        ),
+        inferenceMode: zod.enum(["gpu", "ai-integrations", "demo"]).nullish(),
+        tribeRawOutput: zod.object({}).passthrough().nullish(),
+        miroFishRawOutput: zod.object({}).passthrough().nullish(),
+      }),
+      zod.null(),
+    ])
+    .optional(),
+});
+
+/**
+ * @summary Check GPU inference availability (Modal Labs connectivity)
+ */
+export const GetGpuStatusResponse = zod.object({
+  available: zod.boolean(),
+  mode: zod.enum(["gpu", "ai-integrations", "demo"]),
+  provider: zod.string().nullish(),
 });
 
 /**

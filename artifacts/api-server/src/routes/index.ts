@@ -2,6 +2,8 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { authRouter } from "./auth";
 import { stripeRouter } from "./stripe";
 import { simulateRouter } from "./simulate";
+import { db, simulationsTable, uploadsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 
 const router: IRouter = Router();
 
@@ -40,10 +42,75 @@ router.get("/subscription", (req: Request, res: Response) => {
 // Simulation routes (upload, simulate, simulations, usage)
 router.use("/", simulateRouter);
 
-// /api/results/:id alias for /api/simulations/:id
-router.get("/results/:id", (req: Request, res: Response) => {
-  req.url = `/simulations/${req.params.id}`;
-  simulateRouter(req, res, () => res.status(404).json({ error: "Not found" }));
+// GET /api/results/:id — public-accessible result endpoint (for sharing)
+router.get("/results/:id", async (req: Request, res: Response) => {
+  const simId = String(req.params.id);
+  const rows = await db
+    .select()
+    .from(simulationsTable)
+    .leftJoin(uploadsTable, eq(simulationsTable.uploadId, uploadsTable.id))
+    .where(eq(simulationsTable.id, simId));
+
+  if (rows.length === 0) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+
+  const { simulations: sim, uploads: upload } = rows[0];
+
+  const isDemo = sim.isDemo === "true";
+  if (!isDemo && sim.userId !== (req.user?.id ?? null)) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  res.json({
+    id: sim.id,
+    status: sim.status,
+    createdAt: sim.createdAt.toISOString(),
+    contentType: upload?.contentType ?? "unknown",
+    filename: upload?.filename ?? null,
+    url: upload?.url ?? null,
+    result: sim.result ?? null,
+  });
+});
+
+// GET /api/gpu-status — check inference mode availability
+router.get("/gpu-status", async (_req: Request, res: Response) => {
+  const modalConfigured = Boolean(process.env.MODAL_TOKEN_ID);
+  const aiIntegrationsConfigured = Boolean(process.env.AI_INTEGRATIONS_OPENAI_BASE_URL);
+
+  let available = false;
+  let mode: "gpu" | "ai-integrations" | "demo" = "demo";
+  let provider: string | null = null;
+
+  if (modalConfigured) {
+    try {
+      const modalUrl = process.env.MODAL_ENDPOINT_URL ?? "https://modal.run";
+      const resp = await fetch(`${modalUrl}/health`, { signal: AbortSignal.timeout(3000) });
+      if (resp.ok) {
+        available = true;
+        mode = "gpu";
+        provider = "Modal Labs";
+      } else {
+        mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
+        provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
+      }
+    } catch {
+      mode = aiIntegrationsConfigured ? "ai-integrations" : "demo";
+      provider = aiIntegrationsConfigured ? "Replit AI Integrations (OpenAI)" : null;
+    }
+  } else if (aiIntegrationsConfigured) {
+    available = true;
+    mode = "ai-integrations";
+    provider = "Replit AI Integrations (OpenAI)";
+  } else {
+    available = true;
+    mode = "demo";
+    provider = null;
+  }
+
+  res.json({ available, mode, provider });
 });
 
 // SSE: live simulation status stream

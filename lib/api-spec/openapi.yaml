@@ -153,6 +153,40 @@ paths:
               schema:
                 $ref: "#/components/schemas/SimulationDetail"
 
+  /results/{id}:
+    get:
+      operationId: getSimulationResult
+      tags: [simulations]
+      summary: Get completed simulation result by ID (public alias for sharing)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Simulation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimulationDetail"
+        "404":
+          description: Not found
+
+  /gpu-status:
+    get:
+      operationId: getGpuStatus
+      tags: [health]
+      summary: Check GPU inference availability (Modal Labs connectivity)
+      responses:
+        "200":
+          description: GPU status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GpuStatus"
+
   /simulations/{id}/status:
     get:
       operationId: getSimulationStatus
@@ -415,6 +449,19 @@ components:
             type: string
       required: [rank, description, score, improvements]
 
+    GpuStatus:
+      type: object
+      properties:
+        available:
+          type: boolean
+        mode:
+          type: string
+          enum: [gpu, ai-integrations, demo]
+        provider:
+          type: string
+          nullable: true
+      required: [available, mode]
+
     SimulationResult:
       type: object
       properties:
@@ -442,6 +489,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ContentVariant"
+        inferenceMode:
+          type: string
+          enum: [gpu, ai-integrations, demo]
+          nullable: true
         tribeRawOutput:
           type: object
           nullable: true
