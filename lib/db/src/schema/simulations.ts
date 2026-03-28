@@ -52,3 +52,15 @@ export type SimulationResult = typeof simulationResultsTable.$inferSelect;
 export type InsertSimulationResult = typeof simulationResultsTable.$inferInsert;
 export type UsageEvent = typeof usageEventsTable.$inferSelect;
 export type InsertUsageEvent = typeof usageEventsTable.$inferInsert;
+
+// Per-tier usage limits configuration table.
+// simulations_per_month: null = truly unlimited (Pro tier)
+export const usageLimitsTable = pgTable("usage_limits", {
+  tier: varchar("tier").primaryKey(), // "free" | "pro"
+  simulationsPerMonth: integer("simulations_per_month"), // null = unlimited
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export type UsageLimit = typeof usageLimitsTable.$inferSelect;
+export type InsertUsageLimit = typeof usageLimitsTable.$inferInsert;

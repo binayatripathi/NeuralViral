@@ -362,7 +362,8 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
 
     const tier = (user?.tier ?? "free") as "free" | "pro";
     const used = user?.simulationsUsedThisMonth ?? 0;
-    const limit = tier === "pro" ? 999 : FREE_LIMIT;
+    // Pro tier is truly unlimited — return null limit, not an arbitrary high number.
+    const limit: number | null = tier === "pro" ? null : FREE_LIMIT;
 
     const now = new Date();
     const resetDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);

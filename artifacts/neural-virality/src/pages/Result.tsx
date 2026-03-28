@@ -4,6 +4,7 @@ import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
+import { CorticalSurface } from "@/components/CorticalSurface";
 import { ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target, Download, Check, RefreshCw, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -208,38 +209,20 @@ export default function Result() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Brain className="w-5 h-5 text-primary" />
-                Cortical Activation Heatmap
+                Cortical Activation Map
               </CardTitle>
-              <CardDescription>TRIBE v2 fMRI-encoded brain region activations — color-coded by functional network</CardDescription>
+              <CardDescription>
+                Brain region activation scores from Stage 1 of the pipeline — lateral view, left hemisphere.
+                Colors indicate activation level (blue=low, green=mid, red=high).
+              </CardDescription>
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="h-[280px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={brainBarData} layout="vertical" margin={{ left: 8, right: 20, top: 4, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" horizontal={false} />
-                      <XAxis type="number" domain={[0, 100]} tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} tickLine={false} axisLine={false} />
-                      <YAxis type="category" dataKey="name" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} tickLine={false} axisLine={false} width={80} />
-                      <RechartsTooltip
-                        contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "rgba(255,255,255,0.1)", borderRadius: "8px" }}
-                        itemStyle={{ color: "white" }}
-                        formatter={(value: number, _name: string, entry: { payload: { fullName: string; category: string } }) => [
-                          `${value}/100`,
-                          `${entry.payload.fullName} (${entry.payload.category})`,
-                        ]}
-                      />
-                      <Bar dataKey="score" radius={[0, 4, 4, 0]}>
-                        {brainBarData.map((entry, index) => (
-                          <Cell
-                            key={index}
-                            fill={BRAIN_CATEGORY_COLORS[entry.category] ?? BRAIN_CATEGORY_COLORS.default}
-                            fillOpacity={0.85}
-                          />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
+                {/* Cortical surface SVG projection */}
+                <div className="flex flex-col justify-center">
+                  <CorticalSurface regions={res.brainRegions} />
                 </div>
+                {/* Radar chart — secondary angular summary */}
                 <div className="h-[280px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <RadarChart outerRadius="70%" data={res.brainRegions}>
@@ -261,12 +244,26 @@ export default function Result() {
                   </ResponsiveContainer>
                 </div>
               </div>
-              <div className="mt-4 flex flex-wrap gap-3">
-                {Object.entries(BRAIN_CATEGORY_COLORS).filter(([k]) => k !== "default").map(([cat, color]) => (
-                  <span key={cat} className="flex items-center gap-1.5 text-xs text-muted-foreground capitalize">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
-                    {cat}
-                  </span>
+              {/* Region detail rows */}
+              <div className="mt-4 space-y-1.5">
+                {res.brainRegions.map((r) => (
+                  <div key={r.name} className="flex items-center gap-3">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default }}
+                    />
+                    <span className="text-xs text-muted-foreground w-40 truncate capitalize">{r.name}</span>
+                    <div className="flex-1 bg-white/5 rounded-full h-1.5 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${r.score}%`,
+                          backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default,
+                        }}
+                      />
+                    </div>
+                    <span className="text-xs text-white font-medium w-8 text-right">{Math.round(r.score)}</span>
+                  </div>
                 ))}
               </div>
             </CardContent>

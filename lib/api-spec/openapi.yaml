@@ -604,6 +604,8 @@ components:
           type: integer
         limit:
           type: integer
+          nullable: true
+          description: Monthly simulation limit. null for Pro tier (truly unlimited).
         tier:
           type: string
           enum: [free, pro]
