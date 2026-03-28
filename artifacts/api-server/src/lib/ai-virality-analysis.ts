@@ -1,26 +1,29 @@
 /**
- * NeuralVirality AI Pipeline — Sequential TRIBE v2 → MiroFish-Offline → AutoResearch
+ * NeuralVirality LLM Approximation Pipeline
  *
- * Uses Replit AI Integrations (OpenAI-compatible) as the inference backend when
- * Modal GPU endpoints are not configured. Each stage is a distinct LLM call
- * with structured JSON output, and each stage receives the outputs of the
- * previous stage as context (true sequential dependency).
+ * This module is the FALLBACK path used when Modal GPU services are not configured
+ * or are unavailable. It uses Replit AI Integrations (OpenAI-compatible) to
+ * approximate the three-stage pipeline via structured LLM calls.
  *
- * TRIBE v2 (Meta FAIR):
- *   Simulates fMRI cortical activation encoding per brain functional network.
- *   Returns per-region attention-weighted activation scores derived from
- *   content semantics — equivalent to the region-averaged summary of a full
- *   ~20k-vertex cortical surface prediction.
+ * IMPORTANT: This is NOT execution of the real TRIBE v2 / MiroFish-Offline /
+ * AutoResearch tools. It is an LLM approximation of their output schemas that
+ * preserves the sequential data contract (each stage receives prior stage outputs).
+ * Real tool execution happens in modal-services/ when Modal GPU endpoints are live.
  *
- * MiroFish-Offline (multi-agent social simulation):
- *   Uses TRIBE activation priors to weight each persona's emotional baseline.
- *   Runs an independent LLM agent per archetype, then aggregates swarm
- *   propagation dynamics and share probability estimates.
+ * Stage 1 — TRIBE v2 approximation (LLM):
+ *   Prompts LLM to estimate brain region activation scores based on content
+ *   semantics. Returns the same schema as the real TRIBE v2 service would.
+ *   Real TRIBE v2 produces actual cortical decoder outputs from facebook/tribev2.
  *
- * AutoResearch (karpathy/autoresearch GPU optimization loop):
- *   Takes the swarm performance envelope and cortical bottlenecks from the
- *   previous two stages, then runs a program-driven experiment loop to rank
- *   content variant improvements by predicted lift.
+ * Stage 2 — MiroFish-Offline approximation (LLM):
+ *   Uses stage-1 scores to bias persona reactions. Runs per-archetype LLM
+ *   calls to simulate the MiroFish Director→Coordinator→Executor→Critic loop.
+ *   Real MiroFish uses a Neo4j social graph + multi-agent architecture.
+ *
+ * Stage 3 — AutoResearch approximation (LLM):
+ *   Uses stage-1 and stage-2 metrics as optimization objective. Generates
+ *   content variants via LLM hypothesis loop approximating karpathy/autoresearch.
+ *   Real AutoResearch runs an autonomous GPU experiment loop on Modal.
  */
 
 import { openai } from "./ai-client";
@@ -164,11 +167,11 @@ export async function callJson<T>(systemPrompt: string, userPrompt: string): Pro
 export async function runTribeStage(contentType: string, url: string | null | undefined): Promise<TribeOutput> {
   const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
   return callJson<TribeOutput>(
-    `You are TRIBE v2, a cortical encoding model from Meta FAIR. You simulate fMRI BOLD signal responses 
-to visual/audio/text media content by predicting region-averaged activation scores across the cortical 
-surface. Each brain region score represents the attention-weighted mean activation (0-100) collapsed from 
-~20,000 vertex-level predictions across functional networks. Return ONLY valid JSON.`,
-    `Analyze this content and generate cortical activation predictions:
+    `You are an LLM approximating the output schema of TRIBE v2 (Meta FAIR brain encoding model).
+TRIBE v2 maps visual/video content to predicted fMRI brain region activation scores; you are providing
+an LLM-based estimate of those scores based on content semantics when the real Modal GPU service is
+unavailable. Return ONLY valid JSON.`,
+    `Estimate brain region activation scores for this content:
 ${contentDesc}
 
 Return JSON with this exact schema:
@@ -194,11 +197,11 @@ Return JSON with this exact schema:
 export async function runMiroFishStage(tribeOutput: TribeOutput, contentType: string): Promise<MiroFishOutput> {
   const topRegion = [...tribeOutput.brainRegions].sort((a, b) => b.score - a.score)[0];
   return callJson<MiroFishOutput>(
-    `You are MiroFish-Offline, a multi-agent social simulation system. You receive cortical activation priors 
-from TRIBE v2 and use them to weight each simulated social media persona's emotional baseline before 
-generating independent agent reactions. Higher reward activation biases amplifiers to react more strongly. 
-Higher emotional valence makes skeptics less resistant. Return ONLY valid JSON.`,
-    `Given these TRIBE v2 cortical priors, simulate 5 social media personas reacting to ${contentType} content:
+    `You are an LLM approximating the output schema of MiroFish-Offline (multi-agent social simulation).
+MiroFish-Offline runs a Director→Coordinator→Executor→Critic agent loop with a Neo4j social graph;
+you are providing an LLM-based estimate of those outputs using prior stage scores as weights
+when the real Modal GPU service is unavailable. Return ONLY valid JSON.`,
+    `Given these prior stage scores, estimate social simulation outputs for ${contentType} content:
 
 TRIBE priors:
 - Dominant network: ${tribeOutput.dominantNetwork}
@@ -237,10 +240,10 @@ export async function runAutoResearchStage(
   const lowestPersona = [...miroFishOutput.swarmPersonas].sort((a, b) => a.shareProb - b.shareProb)[0];
 
   return callJson<AutoResearchOutput>(
-    `You are the AutoResearch optimization loop from karpathy/autoresearch. You receive performance data from 
-TRIBE (cortical encoding) and MiroFish (swarm simulation) stages, then run a program-driven experiment loop 
-to identify the top content modifications that would produce the highest predicted lift in virality score. 
-Each variant targets a specific bottleneck identified in the pipeline. Return ONLY valid JSON.`,
+    `You are an LLM approximating the output schema of karpathy/autoresearch (autonomous experiment loop).
+AutoResearch runs a program-driven hypothesis→score→select loop on GPU; you are providing an LLM-based
+estimate of content variant rankings using prior stage pipeline metrics as the objective function
+when the real Modal GPU service is unavailable. Return ONLY valid JSON.`,
     `Pipeline outputs — generate 3 ranked content optimization variants:
 
 TRIBE bottleneck: ${bottleneck?.name ?? "Prefrontal Cortex"} (score: ${bottleneck?.score ?? 50}/100)

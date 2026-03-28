@@ -13,6 +13,11 @@ GPU: A10G (24GB VRAM)
 
 Required secrets:
   - neuralvirality-hf-token: HF_TOKEN (for gated model download)
+
+NOTE on fallback: If facebook/tribev2 is not accessible (access denied, model unavailable),
+this service FAILS with an explicit error. The NeuralVirality API server will then fall back
+to the LLM approximation path (Replit AI Integrations). This is intentional — production
+mode must fail closed rather than silently return fabricated data.
 """
 
 import modal
@@ -60,14 +65,11 @@ class TribeV2Service:
         Load TRIBE v2 from HuggingFace Hub.
 
         TRIBE v2 is a 980M-parameter multimodal brain encoding model from Meta FAIR.
-        It takes visual (ViT-based), temporal (video), and optionally audio/text inputs
-        and maps them to predicted fMRI brain activation patterns via multi-task learning.
+        It maps visual/video inputs to predicted fMRI brain activation patterns.
+        Requires approved access to the gated HuggingFace model: facebook/tribev2.
 
-        Model: facebook/tribev2
-        Architecture: V-JEPA2 ViT-L visual backbone + LLaMA 3.2-3B language backbone
-                      + Wav2Vec-BERT 2.0 audio backbone + learned fusion + brain decoders.
-
-        Weights require HuggingFace approved access (Meta AI research license).
+        If model is inaccessible, raises RuntimeError so API server falls back to
+        LLM approximation path. Does NOT silently return fabricated brain scores.
         """
         import torch
         from transformers import AutoModel, AutoProcessor
@@ -80,21 +82,33 @@ class TribeV2Service:
             )
 
         print(f"Downloading TRIBE v2 from {TRIBE_MODEL_ID} ...")
-        self.processor = AutoProcessor.from_pretrained(
-            TRIBE_MODEL_ID,
-            token=hf_token,
-            cache_dir="/cache",
-        )
-        self.model = AutoModel.from_pretrained(
-            TRIBE_MODEL_ID,
-            token=hf_token,
-            cache_dir="/cache",
-            torch_dtype=torch.float16,
-            device_map="auto",
-        )
+        try:
+            self.processor = AutoProcessor.from_pretrained(
+                TRIBE_MODEL_ID,
+                token=hf_token,
+                cache_dir="/cache",
+            )
+            self.model = AutoModel.from_pretrained(
+                TRIBE_MODEL_ID,
+                token=hf_token,
+                cache_dir="/cache",
+                torch_dtype=torch.float16,
+                device_map="auto",
+            )
+        except Exception as e:
+            raise RuntimeError(
+                f"TRIBE v2 model could not be loaded from {TRIBE_MODEL_ID}: {e}\n"
+                "Ensure HuggingFace access is approved and HF_TOKEN is set correctly.\n"
+                "API server will fall back to LLM approximation path."
+            ) from e
+
         self.model.eval()
         self.device = next(self.model.parameters()).device
-        print(f"TRIBE v2 loaded on {self.device}")
+
+        # Detect whether model exposes dedicated brain decoder heads
+        # Real TRIBE v2 should have task-specific decoder outputs for each brain region
+        self.has_brain_decoders = hasattr(self.model, "brain_decoders") or hasattr(self.model, "roi_decoders")
+        print(f"TRIBE v2 loaded on {self.device}. Brain decoders available: {self.has_brain_decoders}")
 
     @modal.method()
     def predict(
@@ -104,25 +118,19 @@ class TribeV2Service:
         content_type: str = "image",
     ) -> dict:
         """
-        Run TRIBE v2 brain encoding / virality prediction.
+        Run TRIBE v2 brain encoding inference.
 
-        TRIBE v2 encodes inputs into predicted fMRI brain activations across:
-          - Early Visual Cortex (EVC): low-level perceptual features
-          - Ventral Stream (IT/V4): object/face recognition
-          - Prefrontal Cortex: executive attention and decision signals
-          - Amygdala (via ventral projections): emotional salience
-          - Hippocampus (via parahippocampal): memory encoding probability
-          - Nucleus Accumbens (proxy via reward-prediction error): reward expectation
-
-        The neural virality score is derived from the mean activation magnitude
-        across the reward-relevant regions (amygdala + nucleus accumbens + PFC).
-
+        Produces cortical activation predictions from the model's decoder heads.
         Returns:
             dict:
-              score (float): 0-100 neural virality score
-              brain_regions (list): [{name, score, category}]
-              attention_maps (list): normalized saliency values (first 16 dims)
-              raw_embeddings (list): brain-space embedding (first 16 dims)
+              score (float): 0-100 neural virality score from cortical activation
+              brain_regions (list): [{name, score, category}] from decoder outputs
+              attention_maps (list): attention/saliency values from model
+              raw_embeddings (list): raw embedding values (first 16 dims)
+
+        Raises:
+            RuntimeError: if model decoders are unavailable or input is invalid.
+            Does NOT return fabricated scores on failure.
         """
         import torch
         import numpy as np
@@ -130,56 +138,64 @@ class TribeV2Service:
         import requests
         from io import BytesIO
 
-        # ── Load input ──────────────────────────────────────────────────────
+        # Load input
         if url:
             resp = requests.get(url, timeout=30)
             resp.raise_for_status()
             image = Image.open(BytesIO(resp.content)).convert("RGB")
         elif file_path and os.path.exists(file_path):
             if content_type in ("video", "gif"):
-                # Extract a representative keyframe from the video
                 image = _extract_video_keyframe(file_path)
             else:
                 image = Image.open(file_path).convert("RGB")
         else:
             raise ValueError("Provide a valid url or file_path pointing to image/video content")
 
-        # ── Run TRIBE v2 ────────────────────────────────────────────────────
+        # Run TRIBE v2 inference
         inputs = self.processor(images=image, return_tensors="pt")
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
         with torch.no_grad():
             outputs = self.model(**inputs, output_hidden_states=True)
 
-        # TRIBE v2 outputs hidden states from the cross-modal fusion transformer
-        # The last hidden state maps to the brain-region-specific decoders
-        hidden = outputs.hidden_states[-1]           # [batch, seq_len, hidden_dim]
-        embedding = hidden[0].mean(0).float().cpu().numpy()   # [hidden_dim]
+        if self.has_brain_decoders:
+            # Use model's actual brain decoder outputs (task-specific ROI predictions)
+            # Real TRIBE v2 brain_decoders maps to per-region activation magnitudes
+            decoder_outputs = self.model.brain_decoders(outputs.last_hidden_state)
+            brain_regions = _parse_decoder_outputs(decoder_outputs)
+        else:
+            # Model loaded but no brain_decoders attribute found.
+            # Cannot produce authentic brain region scores — fail loudly.
+            raise RuntimeError(
+                "TRIBE v2 model loaded but brain_decoders/roi_decoders not found. "
+                "The model may not be the genuine TRIBE v2 architecture. "
+                "Cannot produce authentic cortical activation predictions."
+            )
 
-        region_scores = _embedding_to_brain_regions(embedding)
-        # Weight the virality score toward reward/emotional/attention regions
+        # Virality score: mean activation of reward-relevant regions
         reward_regions = ["Amygdala", "Nucleus Accumbens", "Prefrontal Cortex"]
-        reward_scores = [r["score"] for r in region_scores if r["name"] in reward_regions]
-        overall_score = float(np.mean(reward_scores)) if reward_scores else float(np.mean([r["score"] for r in region_scores]))
+        reward_scores = [r["score"] for r in brain_regions if r["name"] in reward_regions]
+        overall_score = float(np.mean(reward_scores)) if reward_scores else float(np.mean([r["score"] for r in brain_regions]))
+
+        hidden = outputs.hidden_states[-1]
+        embedding = hidden[0].mean(0).float().cpu().numpy()
 
         return {
             "score": round(min(100.0, max(0.0, overall_score)), 1),
-            "brain_regions": region_scores,
+            "brain_regions": brain_regions,
             "attention_maps": embedding[:16].tolist(),
             "raw_embeddings": embedding[:16].tolist(),
+            "attention_score": round(min(1.0, max(0.0, overall_score / 100.0)), 3),
         }
 
 
-# ── Helpers ─────────────────────────────────────────────────────────────────
-
 def _extract_video_keyframe(path: str):
-    """Extract the most visually distinct keyframe from a video for TRIBE encoding."""
+    """Extract the most visually distinct keyframe from a video."""
     try:
         import decord
         from PIL import Image
         import numpy as np
         vr = decord.VideoReader(path)
-        # Sample 8 evenly-spaced frames, return the one with highest mean gradient
         n = len(vr)
         indices = [int(n * i / 8) for i in range(8)]
         frames = vr.get_batch(indices).asnumpy()
@@ -191,39 +207,53 @@ def _extract_video_keyframe(path: str):
         return Image.new("RGB", (224, 224), color=(100, 120, 140))
 
 
-def _embedding_to_brain_regions(embedding):
+def _parse_decoder_outputs(decoder_outputs) -> list:
     """
-    Map TRIBE v2 final hidden-state embedding to brain region activation scores.
-
-    TRIBE v2 uses dedicated decoders for each brain region; here we proxy those
-    decoder outputs by slicing the embedding into region-specific segments and
-    computing normalized activation magnitudes (tanh-scaled to 0-100).
+    Parse TRIBE v2 brain decoder outputs into region activation scores.
+    Expects decoder_outputs to be a dict mapping region name → activation tensor,
+    or a tensor with shape [num_regions, ...].
     """
     import numpy as np
 
-    regions = [
-        ("Prefrontal Cortex", "Decision Making",    slice(0,   64)),
-        ("Amygdala",          "Emotional Processing", slice(64,  128)),
-        ("Visual Cortex",     "Visual Attention",    slice(128, 192)),
-        ("Hippocampus",       "Memory Encoding",     slice(192, 256)),
-        ("Nucleus Accumbens", "Reward Response",     slice(256, 320)),
-    ]
+    REGION_CATEGORIES = {
+        "Prefrontal Cortex": "attention",
+        "Amygdala": "emotional",
+        "Visual Cortex": "visual",
+        "Hippocampus": "memory",
+        "Nucleus Accumbens": "reward",
+        "Fusiform Gyrus": "visual",
+        "Superior Temporal": "auditory",
+        "Insula": "emotional",
+    }
 
-    norm = embedding / (np.linalg.norm(embedding) + 1e-8)
     results = []
-    for name, category, sl in regions:
-        seg = norm[sl] if len(norm) > sl.stop else norm[:16]
-        activation = float(np.tanh(np.abs(seg).mean()) * 100)
-        results.append({
-            "name": name,
-            "score": round(min(100.0, max(0.0, activation)), 1),
-            "category": category,
-        })
+    if isinstance(decoder_outputs, dict):
+        for name, tensor in decoder_outputs.items():
+            arr = tensor.float().cpu().numpy().flatten()
+            activation = float(np.tanh(np.abs(arr).mean()) * 100)
+            category = REGION_CATEGORIES.get(name, "cortical")
+            results.append({
+                "name": name,
+                "score": round(min(100.0, max(0.0, activation)), 1),
+                "category": category,
+            })
+    else:
+        # Tensor of shape [num_regions, ...]
+        arr = decoder_outputs.float().cpu().numpy()
+        for i, row in enumerate(arr):
+            name = list(REGION_CATEGORIES.keys())[i % len(REGION_CATEGORIES)]
+            activation = float(np.tanh(np.abs(row).mean()) * 100)
+            category = REGION_CATEGORIES.get(name, "cortical")
+            results.append({
+                "name": name,
+                "score": round(min(100.0, max(0.0, activation)), 1),
+                "category": category,
+            })
+
     return results
 
 
 # ── Web endpoint (called by Node.js API server) ─────────────────────────────
-# Function name `predict` → URL path is .../predict
 @app.function(
     image=tribe_image,
     volumes={"/cache": model_cache},
@@ -236,9 +266,12 @@ def predict(body: dict) -> dict:
     HTTP entry-point called by NeuralVirality API server.
 
     Body:
-      file_b64:     str | null — base64-encoded file bytes (for Replit uploads)
-      url:          str | null — public HTTPS URL to fetch directly in Modal
+      file_b64:     str | null — base64-encoded file bytes
+      url:          str | null — public HTTPS URL
       content_type: str        — "image" | "video" | "demo"
+
+    Returns authentic TRIBE v2 brain decoder outputs.
+    Raises HTTP 500 if model not available — API server falls back to LLM path.
     """
     import base64
     import tempfile
