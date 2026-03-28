@@ -66,12 +66,23 @@ def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
             txt = rp.read_text()[:3000]
             print(f"autoresearch {readme} (first 3000 chars):\n{txt}")
 
-    # Prioritised candidate scripts
+    # Check whether the repo uses program.md-style task specs
+    # (Andrej Karpathy's autoresearch convention: task defined in a Markdown program spec)
+    program_md = repo / "program.md"
+    if program_md.exists():
+        print(f"autoresearch: program.md found — will use Markdown task spec style")
+
+    # Prioritised candidate scripts (karpathy/autoresearch conventions)
+    #   --program / --task → Markdown program-spec style
+    #   --spec → JSON spec style
     candidates = [
+        ("autoresearch.py", ["--program"]),
+        ("main.py",         ["--program"]),
+        ("researcher.py",   ["--program"]),
+        ("run.py",          ["--program"]),
         ("autoresearch.py", ["--spec"]),
         ("main.py",         ["--spec"]),
         ("run.py",          ["--spec"]),
-        ("researcher.py",   ["--spec"]),
         ("train.py",        ["--spec"]),
     ]
 
@@ -135,17 +146,39 @@ class AutoResearchService:
             "iterations": iterations,
         }
 
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump(spec, f)
-            spec_path = f.name
-
         env = {
             **os.environ,
             "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY", ""),
             "OPENAI_BASE_URL": os.environ.get("OPENAI_BASE_URL", ""),
-            "AUTORESEARCH_SPEC": spec_path,
             "HF_HUB_CACHE": "/cache",
         }
+
+        if self.base_args == ["--program"]:
+            # program.md-style task spec (Andrej Karpathy's convention)
+            program_md = (
+                f"# Virality Optimization Task\n\n"
+                f"**Objective:** Maximize viral spread of a {content_type} advertisement.\n\n"
+                f"## Current Metrics\n"
+                f"- Neural engagement score: {neural_score:.1f}/100\n"
+                f"- Virality velocity: {virality_velocity:.3f}\n"
+                f"- Share probability: {share_probability:.3f}\n\n"
+                f"## Task\n"
+                f"Generate {num_variants} improved content variants that score higher.\n"
+                f"Run {iterations} optimization iterations.\n"
+                f"Output JSON: {{\"variants\": [...], \"iteration_log\": [...]}}\n\n"
+                f"## Swarm Reactions (sample)\n"
+                + "\n".join(f"- {r}" for r in (swarm_reactions or [])[:5])
+            )
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as f:
+                f.write(program_md)
+                spec_path = f.name
+        else:
+            # JSON spec style
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+                json.dump(spec, f)
+                spec_path = f.name
+
+        env["AUTORESEARCH_SPEC"] = spec_path
 
         cmd = ["python", str(self.runner)] + self.base_args + [spec_path, "--json"]
         result = subprocess.run(

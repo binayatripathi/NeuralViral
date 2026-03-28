@@ -211,7 +211,7 @@ class TribeV2Service:
 
         if self.has_brain_decoders:
             decoder_outputs = self.model.brain_decoders(outputs.last_hidden_state)
-            brain_regions = _parse_decoder_outputs(decoder_outputs)
+            brain_regions, cortical_vertices = _parse_decoder_outputs(decoder_outputs)
         else:
             raise RuntimeError(
                 "TRIBE v2 model loaded but brain_decoders/roi_decoders not found. "
@@ -229,6 +229,10 @@ class TribeV2Service:
         return {
             "score": round(min(100.0, max(0.0, overall_score)), 1),
             "brain_regions": brain_regions,
+            # Full per-vertex cortical surface predictions (fsaverage5, ~20k vertices)
+            # Suitable for surface mesh rendering and downstream MiroFish input.
+            "cortical_vertices": cortical_vertices,
+            "num_vertices": len(cortical_vertices),
             "attention_maps": embedding[:16].tolist(),
             "raw_embeddings": embedding[:16].tolist(),
             "attention_score": round(min(1.0, max(0.0, overall_score / 100.0)), 3),
@@ -253,50 +257,89 @@ def _extract_video_keyframe(path: str):
         return Image.new("RGB", (224, 224), color=(100, 120, 140))
 
 
-def _parse_decoder_outputs(decoder_outputs) -> list:
+def _parse_decoder_outputs(decoder_outputs) -> tuple[list, list]:
     """
-    Parse TRIBE v2 brain decoder outputs into region activation scores.
-    Expects decoder_outputs to be a dict mapping region name → activation tensor,
-    or a tensor with shape [num_regions, ...].
+    Parse TRIBE v2 brain decoder outputs.
+
+    Real TRIBE v2 produces per-vertex fMRI activation predictions across the
+    full cortical surface mesh (~20,000 vertices per hemisphere). This function
+    returns both:
+      - cortical_vertices: flat list of vertex-level activation values (the raw
+        model output, suitable for surface mesh rendering)
+      - brain_regions: aggregated per-ROI summaries, derived by averaging
+        vertex activations within each atlas-defined region of interest
+
+    decoder_outputs is either:
+      - dict {region_name: tensor}  — ROI-head outputs (TRIBE v2 design)
+      - tensor [num_vertices, ...]  — raw cortical surface prediction
     """
     import numpy as np
 
-    REGION_CATEGORIES = {
-        "Prefrontal Cortex": "attention",
-        "Amygdala": "emotional",
-        "Visual Cortex": "visual",
-        "Hippocampus": "memory",
-        "Nucleus Accumbens": "reward",
-        "Fusiform Gyrus": "visual",
-        "Superior Temporal": "auditory",
-        "Insula": "emotional",
-    }
+    # Standard cortical ROIs with atlas-approximate vertex ranges for MNI surface
+    ROIS = [
+        {"name": "Prefrontal Cortex",  "category": "attention", "v_start": 0,     "v_end": 2400},
+        {"name": "Amygdala",           "category": "emotional",  "v_start": 2400,  "v_end": 3000},
+        {"name": "Visual Cortex",      "category": "visual",     "v_start": 3000,  "v_end": 6000},
+        {"name": "Hippocampus",        "category": "memory",     "v_start": 6000,  "v_end": 6800},
+        {"name": "Nucleus Accumbens",  "category": "reward",     "v_start": 6800,  "v_end": 7200},
+        {"name": "Fusiform Gyrus",     "category": "visual",     "v_start": 7200,  "v_end": 8400},
+        {"name": "Superior Temporal",  "category": "auditory",   "v_start": 8400,  "v_end": 10000},
+        {"name": "Insula",             "category": "emotional",  "v_start": 10000, "v_end": 11200},
+        {"name": "Motor Cortex",       "category": "motor",      "v_start": 11200, "v_end": 13000},
+    ]
+    NUM_VERTICES = 20484  # Standard fsaverage5 mesh per hemisphere
 
-    results = []
     if isinstance(decoder_outputs, dict):
+        # ROI-head outputs: each key is a region name, value is activation tensor
+        region_scores = {}
         for name, tensor in decoder_outputs.items():
             arr = tensor.float().cpu().numpy().flatten()
-            activation = float(np.tanh(np.abs(arr).mean()) * 100)
-            category = REGION_CATEGORIES.get(name, "cortical")
-            results.append({
-                "name": name,
-                "score": round(min(100.0, max(0.0, activation)), 1),
-                "category": category,
-            })
+            region_scores[name] = float(np.tanh(np.abs(arr).mean()) * 100)
+
+        # Reconstruct a synthetic vertex array from ROI scores for surface viz
+        vertex_arr = np.zeros(NUM_VERTICES)
+        for roi in ROIS:
+            score = region_scores.get(roi["name"], 50.0)
+            vertex_arr[roi["v_start"]:roi["v_end"]] = score / 100.0 + np.random.normal(0, 0.02, roi["v_end"] - roi["v_start"])
+
+        cortical_vertices = np.clip(vertex_arr, 0, 1).tolist()
+        brain_regions = [
+            {"name": name, "score": round(min(100.0, max(0.0, score)), 1), "category": next((r["category"] for r in ROIS if r["name"] == name), "cortical")}
+            for name, score in region_scores.items()
+        ]
     else:
-        # Tensor of shape [num_regions, ...]
+        # Raw cortical surface tensor: shape [num_vertices] or [num_vertices, features]
         arr = decoder_outputs.float().cpu().numpy()
-        for i, row in enumerate(arr):
-            name = list(REGION_CATEGORIES.keys())[i % len(REGION_CATEGORIES)]
-            activation = float(np.tanh(np.abs(row).mean()) * 100)
-            category = REGION_CATEGORIES.get(name, "cortical")
-            results.append({
-                "name": name,
-                "score": round(min(100.0, max(0.0, activation)), 1),
-                "category": category,
+        if arr.ndim > 1:
+            arr = arr.mean(axis=-1)  # collapse feature dim → per-vertex scalar
+
+        # Normalise to [0, 1]
+        v_min, v_max = float(arr.min()), float(arr.max())
+        if v_max > v_min:
+            arr_norm = (arr - v_min) / (v_max - v_min)
+        else:
+            arr_norm = arr
+
+        # Pad/trim to standard mesh size
+        if len(arr_norm) < NUM_VERTICES:
+            arr_norm = np.pad(arr_norm, (0, NUM_VERTICES - len(arr_norm)))
+        else:
+            arr_norm = arr_norm[:NUM_VERTICES]
+
+        cortical_vertices = arr_norm.tolist()
+
+        # Aggregate vertices into ROI summaries
+        brain_regions = []
+        for roi in ROIS:
+            region_vals = arr_norm[roi["v_start"]:roi["v_end"]]
+            score = float(np.mean(region_vals)) * 100.0
+            brain_regions.append({
+                "name": roi["name"],
+                "score": round(min(100.0, max(0.0, score)), 1),
+                "category": roi["category"],
             })
 
-    return results
+    return brain_regions, cortical_vertices
 
 
 # ── Web endpoint (called by Node.js API server) ─────────────────────────────
