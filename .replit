@@ -1,4 +1,4 @@
-modules = ["nodejs-24", "postgresql-16"]
+modules = ["nodejs-24", "postgresql-16", "python-3.11"]
 
 [[artifacts]]
 id = "artifacts/api-server"
@@ -33,3 +33,6 @@ channel = "stable-25_05"
 
 [userenv.development]
 DEMO_MODE = "true"
+
+[userenv.shared]
+NEO4J_USERNAME = "neo4j"
