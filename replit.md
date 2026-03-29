@@ -64,6 +64,13 @@ scripts/              — One-off scripts (seed data, etc.)
 | POST | /api/stripe/portal | Create customer portal session |
 | GET | /api/stripe/subscription | Get user subscription |
 | POST | /api/stripe/webhook | Stripe webhook (raw body, pre-json) |
+| GET | /api/postiz/connection | Get Postiz connection status + channels |
+| POST | /api/postiz/connection | Save Postiz API key and validate |
+| DELETE | /api/postiz/connection | Remove Postiz connection |
+| POST | /api/publish | Publish a content variant via Postiz |
+| POST | /api/publish/:variantId/sync | Sync real engagement analytics for a variant |
+| GET | /api/publish/simulation/:id | Get all published variants for a simulation |
+| GET | /api/calibration | Get user's calibration profile |
 
 ## Simulation Pipeline
 
@@ -84,7 +91,19 @@ Without it (development), deterministic demo results are returned.
 - **users** — Users with Stripe fields (stripe_customer_id, tier, usage_this_month)
 - **uploads** — Uploaded content (file path or URL)
 - **simulations** — Simulation records with JSONB results
+- **postiz_connections** — Per-user Postiz API key + cached channel list
+- **published_variants** — Published content variants with Postiz post ID + frozen predicted metrics + real engagement data
+- **user_calibration** — Per-user calibration profile (aggregated delta history for predicted vs actual metrics)
 - Plus stripe-replit-sync managed tables (stripe_*)
+
+## Social Publishing & Calibration (Task 5)
+
+- **Settings page**: Users can enter their Postiz API key to connect. The key is validated against Postiz API and connected channels are displayed.
+- **Result page**: Each variant card in AutoResearch Optimizations has a "Launch to Social" button. Clicking it opens a publisher panel showing predicted metrics, channel selection, optional schedule time, and submit.
+- **Publishing**: POST /api/publish calls Postiz API to create the post and saves the variant with a frozen snapshot of predicted metrics.
+- **Polling**: Background job (every 15 min) queries Postiz for real engagement analytics (impressions, shares, CTR, reach) for all published posts.
+- **Real-World Performance**: When real data is available, a "Real-World Performance" section appears on each published variant card showing side-by-side predicted vs actual metrics with color-coded deltas and plain-language verdicts.
+- **Calibration**: After real data arrives, a per-user calibration profile is built from all published simulations. New simulations apply the calibration offsets to displayed scores. A "Calibration Confidence" badge shows how many real campaigns back the adjustment.
 
 ## Auth Flow
 

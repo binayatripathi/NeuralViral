@@ -5,7 +5,11 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
 import { CorticalSurface } from "@/components/CorticalSurface";
-import { ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target, Download, Check, RefreshCw, Lock } from "lucide-react";
+import {
+  ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
+  Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
+  Award, ChevronDown, ChevronUp,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -15,6 +19,9 @@ import { useGetSimulationResult, useRunAutoResearchIteration, useGetUsage } from
 import { useAuth } from "@workspace/replit-auth-web";
 import { useToast } from "@/hooks/use-toast";
 import { motion, type Variants } from "framer-motion";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
 
 const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   visual: "#818cf8",
@@ -26,6 +33,524 @@ const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   default: "#94a3b8",
 };
 
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+interface PostizChannel {
+  id: string;
+  name: string;
+  type: string;
+  picture?: string;
+}
+
+interface PublishedVariant {
+  id: string;
+  variantIndex: number;
+  postizPostId?: string;
+  channelIds?: string[];
+  scheduledAt?: string;
+  publishedAt?: string;
+  predictedScore?: number;
+  predictedCtr?: string;
+  predictedShareProbability?: string;
+  predictedViralityVelocity?: string;
+  realImpressions?: number;
+  realShares?: number;
+  realCtr?: string;
+  realReach?: number;
+  realEngagementRate?: string;
+  lastPolledAt?: string;
+  status: string;
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+
+async function fetchPostizConnection() {
+  const res = await fetch(`${BASE}/api/postiz/connection`, { credentials: "include" });
+  if (!res.ok) return { connected: false, channels: [] as PostizChannel[] };
+  return res.json() as Promise<{ connected: boolean; channels: PostizChannel[] }>;
+}
+
+async function fetchPublishedVariants(simulationId: string): Promise<PublishedVariant[]> {
+  const res = await fetch(`${BASE}/api/publish/simulation/${simulationId}`, { credentials: "include" });
+  if (!res.ok) return [];
+  const data = await res.json() as { publishedVariants?: PublishedVariant[] };
+  return data.publishedVariants ?? [];
+}
+
+async function publishVariant(payload: {
+  simulationId: string;
+  variantIndex: number;
+  channelIds: string[];
+  content: string;
+  scheduledAt?: string;
+}) {
+  const res = await fetch(`${BASE}/api/publish`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? "Failed to publish");
+  return data;
+}
+
+async function syncVariant(variantId: string) {
+  const res = await fetch(`${BASE}/api/publish/${variantId}/sync`, {
+    method: "POST",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? "Sync failed");
+  return data;
+}
+
+// ─── Delta display helpers ────────────────────────────────────────────────────
+
+function Delta({ predicted, actual, unit = "", higherIsBetter = true }: {
+  predicted: number;
+  actual: number;
+  unit?: string;
+  higherIsBetter?: boolean;
+}) {
+  const delta = actual - predicted;
+  const pct = predicted !== 0 ? Math.abs(delta / predicted) * 100 : 0;
+  const isGood = higherIsBetter ? delta >= 0 : delta <= 0;
+  const colorClass = isGood ? "text-green-400" : "text-red-400";
+  const Icon = delta > 0 ? ChevronUp : delta < 0 ? ChevronDown : Minus;
+
+  return (
+    <div className={`flex items-center gap-1 text-sm font-medium ${colorClass}`}>
+      <Icon className="w-3.5 h-3.5" />
+      <span>{Math.abs(delta).toFixed(1)}{unit} ({pct.toFixed(0)}%)</span>
+    </div>
+  );
+}
+
+function verdict(metricName: string, predicted: number, actual: number, higherIsBetter = true): string {
+  const delta = actual - predicted;
+  const pct = predicted !== 0 ? Math.abs(delta / predicted) * 100 : 0;
+  const dir = delta > 0 ? "higher" : "lower";
+  const sentiment = (higherIsBetter ? delta >= 0 : delta <= 0)
+    ? "outperformed"
+    : "underperformed";
+  return `${metricName} was ${pct.toFixed(0)}% ${dir} than predicted (${sentiment} expectations).`;
+}
+
+// ─── Publisher Panel ──────────────────────────────────────────────────────────
+
+function PublisherPanel({
+  variant,
+  variantIndex,
+  simulationId,
+  simulationResult,
+  onClose,
+  onPublished,
+}: {
+  variant: { description: string; score: number; improvements: string[] };
+  variantIndex: number;
+  simulationId: string;
+  simulationResult: Record<string, unknown>;
+  onClose: () => void;
+  onPublished: () => void;
+}) {
+  const [content, setContent] = useState(
+    `${variant.description}\n\n${variant.improvements.slice(0, 2).join(" | ")}`,
+  );
+  const [selectedChannels, setSelectedChannels] = useState<string[]>([]);
+  const [scheduledAt, setScheduledAt] = useState("");
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: postizConn } = useQuery({
+    queryKey: ["postiz-connection"],
+    queryFn: fetchPostizConnection,
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: publishVariant,
+    onSuccess: () => {
+      toast({ title: "Published!", description: "Your content has been sent to Postiz." });
+      queryClient.invalidateQueries({ queryKey: ["published-variants", simulationId] });
+      onPublished();
+      onClose();
+    },
+    onError: (err: Error) => {
+      toast({ title: "Publish failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const toggleChannel = (id: string) => {
+    setSelectedChannels((prev) =>
+      prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id],
+    );
+  };
+
+  const nvs = typeof simulationResult.neuralViralityScore === "number" ? simulationResult.neuralViralityScore : 0;
+  const ctr = typeof simulationResult.predictedCtr === "number" ? simulationResult.predictedCtr : 0;
+  const shareProb = typeof simulationResult.shareProbability === "number" ? simulationResult.shareProbability : 0;
+  const velocity = typeof simulationResult.viralityVelocity === "number" ? simulationResult.viralityVelocity : 0;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="bg-[hsl(var(--card))] border border-white/10 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
+        <div className="flex items-center justify-between p-6 border-b border-white/10">
+          <div>
+            <h3 className="font-bold text-white text-lg">Launch to Social</h3>
+            <p className="text-sm text-muted-foreground mt-0.5 pr-8">{variant.description}</p>
+          </div>
+          <button onClick={onClose} className="text-muted-foreground hover:text-white transition-colors">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5">
+          {/* Predicted metrics snapshot */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">Predicted Performance</p>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { label: "NeuralViral Score", value: `${nvs}`, icon: "🧠" },
+                { label: "Predicted CTR", value: `${ctr.toFixed(1)}%`, icon: "🎯" },
+                { label: "Share Probability", value: `${(shareProb * 100).toFixed(0)}%`, icon: "📤" },
+                { label: "Virality Velocity", value: `${velocity.toFixed(2)}x`, icon: "⚡" },
+              ].map((m) => (
+                <div key={m.label} className="bg-white/5 border border-white/10 rounded-lg p-3">
+                  <p className="text-xs text-muted-foreground">{m.icon} {m.label}</p>
+                  <p className="text-lg font-bold text-white mt-0.5">{m.value}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Content editor */}
+          <div>
+            <Label className="text-white mb-1.5 block">Post Content</Label>
+            <Textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={4}
+              className="bg-white/5 border-white/20 text-white resize-none"
+              placeholder="Write your post content..."
+            />
+          </div>
+
+          {/* Channel selection */}
+          <div>
+            <Label className="text-white mb-1.5 block">Select Channels</Label>
+            {!postizConn?.connected ? (
+              <div className="p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-lg text-sm text-yellow-300">
+                Connect your Postiz account in{" "}
+                <a href="/settings" className="underline hover:text-yellow-200">Settings</a>{" "}
+                to select channels.
+              </div>
+            ) : postizConn.channels.length === 0 ? (
+              <div className="p-3 bg-white/5 border border-white/10 rounded-lg text-sm text-muted-foreground">
+                No channels found. Add social accounts in Postiz first.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {postizConn.channels.map((ch) => (
+                  <button
+                    key={ch.id}
+                    onClick={() => toggleChannel(ch.id)}
+                    className={`w-full flex items-center gap-3 p-3 rounded-lg border transition-all text-left ${
+                      selectedChannels.includes(ch.id)
+                        ? "bg-primary/10 border-primary/40 text-white"
+                        : "bg-white/5 border-white/10 text-muted-foreground hover:border-white/20 hover:text-white"
+                    }`}
+                  >
+                    {ch.picture ? (
+                      <img src={ch.picture} alt={ch.name} className="w-7 h-7 rounded-full" />
+                    ) : (
+                      <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold">
+                        {ch.name.charAt(0)}
+                      </div>
+                    )}
+                    <span className="flex-1 font-medium text-sm">{ch.name}</span>
+                    <span className="text-xs capitalize text-muted-foreground">{ch.type}</span>
+                    {selectedChannels.includes(ch.id) && (
+                      <Check className="w-4 h-4 text-primary shrink-0" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Optional schedule */}
+          <div>
+            <Label className="text-white mb-1.5 flex items-center gap-2 block">
+              <Calendar className="w-4 h-4 text-muted-foreground" />
+              Schedule (optional)
+            </Label>
+            <input
+              type="datetime-local"
+              value={scheduledAt}
+              onChange={(e) => setScheduledAt(e.target.value)}
+              className="w-full bg-white/5 border border-white/20 text-white rounded-md px-3 py-2 text-sm focus:outline-none focus:border-primary/60"
+            />
+            <p className="text-xs text-muted-foreground mt-1">Leave blank to post immediately.</p>
+          </div>
+        </div>
+
+        <div className="flex gap-3 p-6 border-t border-white/10">
+          <Button variant="outline" onClick={onClose} className="flex-1 border-white/20 text-white">
+            Cancel
+          </Button>
+          <Button
+            className="flex-1 gap-2"
+            disabled={
+              !content.trim() ||
+              selectedChannels.length === 0 ||
+              publishMutation.isPending
+            }
+            onClick={() =>
+              publishMutation.mutate({
+                simulationId,
+                variantIndex,
+                channelIds: selectedChannels,
+                content: content.trim(),
+                scheduledAt: scheduledAt || undefined,
+              })
+            }
+          >
+            {publishMutation.isPending ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
+            {scheduledAt ? "Schedule Post" : "Publish Now"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Real-World Performance section ──────────────────────────────────────────
+
+function RealWorldPerformance({ pv, onSync }: { pv: PublishedVariant; onSync: () => void }) {
+  const { toast } = useToast();
+  const syncMutation = useMutation({
+    mutationFn: () => syncVariant(pv.id),
+    onSuccess: (data) => {
+      if (data.synced) {
+        toast({ title: "Synced!", description: "Real engagement data updated." });
+        onSync();
+      } else {
+        toast({ title: "Not yet available", description: data.message, variant: "destructive" });
+      }
+    },
+    onError: (err: Error) => {
+      toast({ title: "Sync failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const hasRealData = pv.realImpressions != null || pv.realShares != null || pv.realCtr != null;
+
+  if (!hasRealData) {
+    return (
+      <div className="mt-4 p-4 bg-blue-500/5 border border-blue-500/20 rounded-xl">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <BarChart2 className="w-4 h-4 text-blue-400" />
+            <span className="text-sm font-medium text-white">Real-World Performance</span>
+            <Badge variant="outline" className="border-blue-500/30 text-blue-400 text-xs">Pending</Badge>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-blue-500/30 text-blue-400 hover:bg-blue-500/10 gap-1.5 text-xs"
+            onClick={() => syncMutation.mutate()}
+            disabled={syncMutation.isPending}
+          >
+            {syncMutation.isPending ? <RefreshCw className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+            Fetch Analytics
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground mt-2">
+          Published {pv.publishedAt ? new Date(pv.publishedAt).toLocaleString() : "recently"}. Analytics will be available after the post goes live.
+        </p>
+      </div>
+    );
+  }
+
+  const metrics = [
+    {
+      label: "CTR",
+      predicted: pv.predictedCtr ? parseFloat(pv.predictedCtr) : null,
+      actual: pv.realCtr ? parseFloat(pv.realCtr) : null,
+      unit: "%",
+      higherIsBetter: true,
+    },
+    {
+      label: "Impressions",
+      predicted: null,
+      actual: pv.realImpressions ?? null,
+      unit: "",
+      higherIsBetter: true,
+      noPredict: true,
+    },
+    {
+      label: "Shares",
+      predicted: null,
+      actual: pv.realShares ?? null,
+      unit: "",
+      higherIsBetter: true,
+      noPredict: true,
+    },
+    {
+      label: "Reach",
+      predicted: null,
+      actual: pv.realReach ?? null,
+      unit: "",
+      higherIsBetter: true,
+      noPredict: true,
+    },
+  ].filter((m) => m.actual != null);
+
+  // Real shares / impressions ratio used as share prob proxy when direct data unavailable
+  const realShareProb = pv.realImpressions && pv.realImpressions > 0 && pv.realShares != null
+    ? pv.realShares / pv.realImpressions
+    : null;
+
+  // Virality velocity proxy: (shares/impressions) * 10
+  const realVelocity = pv.realImpressions && pv.realImpressions > 0 && pv.realShares != null
+    ? (pv.realShares / pv.realImpressions) * 10
+    : null;
+
+  const predictableMetrics = [
+    {
+      label: "NeuralViral Score",
+      predicted: pv.predictedScore,
+      actual: pv.realEngagementRate ? parseFloat(pv.realEngagementRate) * 100 : null,
+      unit: "",
+      higherIsBetter: true,
+    },
+    {
+      label: "CTR",
+      predicted: pv.predictedCtr ? parseFloat(pv.predictedCtr) : null,
+      actual: pv.realCtr ? parseFloat(pv.realCtr) : null,
+      unit: "%",
+      higherIsBetter: true,
+    },
+    {
+      label: "Share Probability",
+      predicted: pv.predictedShareProbability ? parseFloat(pv.predictedShareProbability) * 100 : null,
+      actual: realShareProb != null ? realShareProb * 100 : null,
+      unit: "%",
+      higherIsBetter: true,
+    },
+    {
+      label: "Virality Velocity",
+      predicted: pv.predictedViralityVelocity ? parseFloat(pv.predictedViralityVelocity) : null,
+      actual: realVelocity,
+      unit: "x",
+      higherIsBetter: true,
+    },
+  ].filter((m) => m.predicted != null && m.actual != null);
+
+  return (
+    <div className="mt-4 p-4 bg-purple-500/5 border border-purple-500/20 rounded-xl space-y-4">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2">
+          <BarChart2 className="w-4 h-4 text-purple-400" />
+          <span className="text-sm font-medium text-white">Real-World Performance</span>
+          <Badge variant="outline" className="border-purple-500/30 text-purple-400 text-xs">
+            {pv.status === "synced" ? "Synced" : "Live"}
+          </Badge>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          className="border-purple-500/30 text-purple-400 hover:bg-purple-500/10 gap-1.5 text-xs"
+          onClick={() => syncMutation.mutate()}
+          disabled={syncMutation.isPending}
+        >
+          {syncMutation.isPending ? <RefreshCw className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+          Refresh
+        </Button>
+      </div>
+
+      {/* Metrics grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {metrics.map((m) => (
+          <div key={m.label} className="bg-white/5 border border-white/10 rounded-lg p-3">
+            <p className="text-xs text-muted-foreground">{m.label}</p>
+            <p className="text-lg font-bold text-white mt-0.5">
+              {m.actual != null ? (Number.isInteger(m.actual) ? m.actual.toLocaleString() : m.actual.toFixed(1)) : "—"}{m.unit}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {/* Predicted vs actual comparison */}
+      {predictableMetrics.length > 0 && (
+        <div>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Predicted vs. Actual</p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-xs text-muted-foreground">
+                  <th className="text-left pb-2 font-medium">Metric</th>
+                  <th className="text-right pb-2 font-medium">Predicted</th>
+                  <th className="text-right pb-2 font-medium">Actual</th>
+                  <th className="text-right pb-2 font-medium">Delta</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {predictableMetrics.map((m) => (
+                  <tr key={m.label}>
+                    <td className="py-2 font-medium text-white">{m.label}</td>
+                    <td className="py-2 text-right text-muted-foreground">
+                      {m.predicted != null ? m.predicted.toFixed(1) : "—"}{m.unit}
+                    </td>
+                    <td className="py-2 text-right text-white">
+                      {m.actual != null ? m.actual.toFixed(1) : "—"}{m.unit}
+                    </td>
+                    <td className="py-2 text-right">
+                      {m.predicted != null && m.actual != null && (
+                        <Delta
+                          predicted={m.predicted}
+                          actual={m.actual}
+                          unit={m.unit}
+                          higherIsBetter={m.higherIsBetter}
+                        />
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Plain-language verdicts */}
+          <div className="mt-3 space-y-1">
+            {predictableMetrics.map((m) =>
+              m.predicted != null && m.actual != null ? (
+                <p key={m.label} className="text-xs text-muted-foreground">
+                  • {verdict(m.label, m.predicted, m.actual, m.higherIsBetter)}
+                </p>
+              ) : null,
+            )}
+          </div>
+        </div>
+      )}
+
+      {pv.lastPolledAt && (
+        <p className="text-xs text-muted-foreground">
+          Last synced {new Date(pv.lastPolledAt).toLocaleString()}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ─── Main Result Component ────────────────────────────────────────────────────
+
 export default function Result() {
   const params = useParams();
   const shareToken = typeof window !== "undefined"
@@ -35,12 +560,19 @@ export default function Result() {
   const { isAuthenticated } = useAuth();
   const { data: usageData } = useGetUsage();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
+  const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[] } } | null>(null);
   const autoResearchMutation = useRunAutoResearchIteration();
 
-  // tier comes from /api/usage which reads DB-level user.tier — not raw Stripe subscription
   const isPro = isAuthenticated && usageData?.tier === "pro";
+
+  const { data: publishedVariants, refetch: refetchPublished } = useQuery({
+    queryKey: ["published-variants", params.id],
+    queryFn: () => fetchPublishedVariants(params.id ?? ""),
+    enabled: !!params.id && isAuthenticated,
+  });
 
   const handleAutoResearchIterate = async () => {
     if (!params.id) return;
@@ -100,6 +632,7 @@ export default function Result() {
 
   const res = data.result;
   const isHighViral = res.neuralViralityScore >= 80;
+  const calibration = res.calibration as { dataPointCount: number; scoreOffset: number } | undefined;
 
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
@@ -122,257 +655,315 @@ export default function Result() {
   }));
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
-      <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
-        <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
-          <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
-        </Link>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
-            {data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}
-          </Badge>
-          <Button
-            variant="outline"
-            size="sm"
-            className="border-white/20 text-white hover:bg-white/10 gap-1.5 print:hidden"
-            onClick={handleShare}
-          >
-            {copied ? <Check className="w-4 h-4 text-green-400" /> : <Share2 className="w-4 h-4" />}
-            {copied ? "Copied!" : "Share Report"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="border-white/20 text-white hover:bg-white/10 gap-1.5 print:hidden"
-            onClick={handleDownloadPDF}
-          >
-            <Download className="w-4 h-4" />
-            Export PDF
-          </Button>
-        </div>
-      </div>
+    <>
+      {publisherPanel && (
+        <PublisherPanel
+          variant={publisherPanel.variant}
+          variantIndex={publisherPanel.variantIndex}
+          simulationId={params.id ?? ""}
+          simulationResult={res as Record<string, unknown>}
+          onClose={() => setPublisherPanel(null)}
+          onPublished={() => refetchPublished()}
+        />
+      )}
 
-      <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
-
-        {/* Top Row: Score & Key Metrics */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <motion.div variants={itemVariants} className="col-span-1">
-            <Card className="h-full border-white/10 bg-white/5 backdrop-blur-sm overflow-hidden relative">
-              {isHighViral && (
-                <div className="absolute top-0 right-0 w-full h-full bg-gradient-to-br from-primary/10 via-transparent to-accent/10 opacity-50 pointer-events-none" />
-              )}
-              <CardHeader className="text-center pb-2 relative z-10">
-                <CardTitle className="text-white">NeuralViral Score</CardTitle>
-                <CardDescription>Predicted overall performance</CardDescription>
-              </CardHeader>
-              <CardContent className="flex justify-center items-center py-8 relative z-10">
-                <Gauge value={res.neuralViralityScore} size={220} strokeWidth={16} />
-              </CardContent>
-            </Card>
-          </motion.div>
-
-          <motion.div variants={itemVariants} className="col-span-1 lg:col-span-2 grid grid-cols-2 gap-4 sm:gap-6">
-            <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
-              <CardContent className="p-6">
-                <Target className="w-6 h-6 text-blue-400 mb-4" />
-                <p className="text-sm font-medium text-muted-foreground mb-1">Predicted CTR</p>
-                <p className="text-3xl font-bold text-white">{res.predictedCtr.toFixed(1)}%</p>
-              </CardContent>
-            </Card>
-            <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
-              <CardContent className="p-6">
-                <Share2 className="w-6 h-6 text-green-400 mb-4" />
-                <p className="text-sm font-medium text-muted-foreground mb-1">Share Probability</p>
-                <p className="text-3xl font-bold text-white">{(res.shareProbability * 100).toFixed(0)}%</p>
-              </CardContent>
-            </Card>
-            <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
-              <CardContent className="p-6">
-                <TrendingUp className="w-6 h-6 text-purple-400 mb-4" />
-                <p className="text-sm font-medium text-muted-foreground mb-1">Virality Velocity</p>
-                <p className="text-3xl font-bold text-white">{res.viralityVelocity.toFixed(2)}x</p>
-              </CardContent>
-            </Card>
-            <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
-              <CardContent className="p-6">
-                <MessageSquare className="w-6 h-6 text-orange-400 mb-4" />
-                <p className="text-sm font-medium text-muted-foreground mb-1">Sentiment</p>
-                <p className="text-3xl font-bold text-white">{(res.sentimentScore * 100).toFixed(0)}%</p>
-              </CardContent>
-            </Card>
-          </motion.div>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
+        <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
+          <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
+            <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
+          </Link>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
+              {data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}
+            </Badge>
+            {calibration && calibration.dataPointCount > 0 && (
+              <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 gap-1.5">
+                <Award className="w-3 h-3" />
+                Calibrated — {calibration.dataPointCount} campaign{calibration.dataPointCount !== 1 ? "s" : ""}
+              </Badge>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-white/20 text-white hover:bg-white/10 gap-1.5 print:hidden"
+              onClick={handleShare}
+            >
+              {copied ? <Check className="w-4 h-4 text-green-400" /> : <Share2 className="w-4 h-4" />}
+              {copied ? "Copied!" : "Share Report"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-white/20 text-white hover:bg-white/10 gap-1.5 print:hidden"
+              onClick={handleDownloadPDF}
+            >
+              <Download className="w-4 h-4" />
+              Export PDF
+            </Button>
+          </div>
         </div>
 
-        {/* Brain Region Heatmap */}
-        <motion.div variants={itemVariants}>
-          <Card className="border-white/10 bg-white/5">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Brain className="w-5 h-5 text-primary" />
-                Cortical Activation Map
-              </CardTitle>
-              <CardDescription>
-                Brain region activation scores from Stage 1 of the pipeline — lateral view, left hemisphere.
-                Colors indicate activation level (blue=low, green=mid, red=high).
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Cortical surface SVG projection */}
-                <div className="flex flex-col justify-center">
-                  <CorticalSurface regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
-                </div>
-                {/* Radar chart — secondary angular summary */}
-                <div className="h-[280px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <RadarChart outerRadius="70%" data={res.brainRegions}>
-                      <PolarGrid stroke="rgba(255,255,255,0.1)" />
-                      <PolarAngleAxis dataKey="name" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} />
-                      <Radar
-                        name="Activation"
-                        dataKey="score"
-                        stroke="hsl(var(--primary))"
-                        strokeWidth={2}
-                        fill="hsl(var(--primary))"
-                        fillOpacity={0.4}
-                      />
-                      <RechartsTooltip
-                        contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "rgba(255,255,255,0.1)", borderRadius: "8px" }}
-                        itemStyle={{ color: "white" }}
-                      />
-                    </RadarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-              {/* Region detail rows */}
-              <div className="mt-4 space-y-1.5">
-                {res.brainRegions.map((r) => (
-                  <div key={r.name} className="flex items-center gap-3">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                      style={{ backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default }}
-                    />
-                    <span className="text-xs text-muted-foreground w-40 truncate capitalize">{r.name}</span>
-                    <div className="flex-1 bg-white/5 rounded-full h-1.5 overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{
-                          width: `${r.score}%`,
-                          backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default,
-                        }}
-                      />
-                    </div>
-                    <span className="text-xs text-white font-medium w-8 text-right">{Math.round(r.score)}</span>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
+        <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
 
-        {/* Middle Row: Swarm Personas */}
-        <motion.div variants={itemVariants}>
-          <Card className="border-white/10 bg-white/5">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Users className="w-5 h-5 text-accent" />
-                MiroFish Swarm Reactions
-              </CardTitle>
-              <CardDescription>Simulated organic audience engagement across {res.swarmPersonas.length} AI personas</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {res.swarmPersonas.map((p, i) => (
-                  <div key={i} className="bg-black/30 border border-white/5 p-4 rounded-xl">
-                    <div className="flex justify-between items-start mb-2">
-                      <div>
-                        <h4 className="font-bold text-white text-sm">
-                          {p.name} <span className="text-muted-foreground font-normal">({p.age})</span>
-                        </h4>
-                        <p className="text-xs text-accent mt-0.5">{p.archetype}</p>
-                      </div>
-                      <div className="text-right shrink-0 ml-2">
-                        <span className="text-xs font-bold text-white">{(p.shareProb * 100).toFixed(0)}%</span>
-                        <span className="text-[10px] text-muted-foreground block">Share Prob</span>
-                      </div>
-                    </div>
-                    <p className="text-sm text-gray-300 italic">"{p.reaction}"</p>
-                    <Progress value={p.shareProb * 100} className="h-1 mt-3 bg-white/10 [&>div]:bg-accent" />
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
-
-        {/* Bottom Row: AutoResearch Variants */}
-        <motion.div variants={itemVariants}>
-          <Card className="border-white/10 bg-white/5">
-            <CardHeader>
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <CardTitle className="flex items-center gap-2">
-                    <Zap className="w-5 h-5 text-yellow-400" />
-                    AutoResearch Optimizations
-                  </CardTitle>
-                  <CardDescription className="mt-1">AI-generated content variants to maximize virality</CardDescription>
-                </div>
-                {isAuthenticated && (
-                  <div className="flex-shrink-0">
-                    {isPro ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="border-yellow-400/40 text-yellow-400 hover:bg-yellow-400/10"
-                        onClick={handleAutoResearchIterate}
-                        disabled={autoResearchMutation.isPending}
-                      >
-                        {autoResearchMutation.isPending ? (
-                          <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-4 h-4 mr-2" />
-                        )}
-                        Re-run Optimization
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="border-white/20 text-muted-foreground cursor-not-allowed opacity-60"
-                        disabled
-                        title="Upgrade to Pro to re-run AutoResearch iterations"
-                      >
-                        <Lock className="w-3 h-3 mr-1.5" />
-                        Pro Only
-                      </Button>
-                    )}
-                  </div>
+          {/* Top Row: Score & Key Metrics */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <motion.div variants={itemVariants} className="col-span-1">
+              <Card className="h-full border-white/10 bg-white/5 backdrop-blur-sm overflow-hidden relative">
+                {isHighViral && (
+                  <div className="absolute top-0 right-0 w-full h-full bg-gradient-to-br from-primary/10 via-transparent to-accent/10 opacity-50 pointer-events-none" />
                 )}
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {(localVariants ?? res.contentVariants).map((variant, i) => (
-                  <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
-                    <div className="absolute top-4 right-4 bg-yellow-400/10 text-yellow-400 text-xs font-bold px-2 py-1 rounded">
-                      Score: {variant.score.toFixed(0)}
-                    </div>
-                    <h4 className="font-bold text-white mb-2 pr-20">{variant.description}</h4>
-                    <ul className="space-y-2 mt-4">
-                      {variant.improvements.map((imp, j) => (
-                        <li key={j} className="flex items-start gap-2 text-sm text-muted-foreground">
-                          <Sparkles className="w-4 h-4 text-primary shrink-0 mt-0.5" />
-                          <span>{imp}</span>
-                        </li>
-                      ))}
-                    </ul>
+                <CardHeader className="text-center pb-2 relative z-10">
+                  <CardTitle className="text-white">NeuralViral Score</CardTitle>
+                  <CardDescription>
+                    Predicted overall performance
+                    {calibration && calibration.dataPointCount > 0 && (
+                      <span className="block text-purple-400 mt-1">
+                        Calibrated from {calibration.dataPointCount} real campaign{calibration.dataPointCount !== 1 ? "s" : ""}
+                      </span>
+                    )}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex justify-center items-center py-8 relative z-10">
+                  <Gauge value={res.neuralViralityScore} size={220} strokeWidth={16} />
+                </CardContent>
+              </Card>
+            </motion.div>
+
+            <motion.div variants={itemVariants} className="col-span-1 lg:col-span-2 grid grid-cols-2 gap-4 sm:gap-6">
+              <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
+                <CardContent className="p-6">
+                  <Target className="w-6 h-6 text-blue-400 mb-4" />
+                  <p className="text-sm font-medium text-muted-foreground mb-1">Predicted CTR</p>
+                  <p className="text-3xl font-bold text-white">{res.predictedCtr.toFixed(1)}%</p>
+                </CardContent>
+              </Card>
+              <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
+                <CardContent className="p-6">
+                  <Share2 className="w-6 h-6 text-green-400 mb-4" />
+                  <p className="text-sm font-medium text-muted-foreground mb-1">Share Probability</p>
+                  <p className="text-3xl font-bold text-white">{(res.shareProbability * 100).toFixed(0)}%</p>
+                </CardContent>
+              </Card>
+              <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
+                <CardContent className="p-6">
+                  <TrendingUp className="w-6 h-6 text-purple-400 mb-4" />
+                  <p className="text-sm font-medium text-muted-foreground mb-1">Virality Velocity</p>
+                  <p className="text-3xl font-bold text-white">{res.viralityVelocity.toFixed(2)}x</p>
+                </CardContent>
+              </Card>
+              <Card className="border-white/10 bg-white/5 flex flex-col justify-center">
+                <CardContent className="p-6">
+                  <MessageSquare className="w-6 h-6 text-orange-400 mb-4" />
+                  <p className="text-sm font-medium text-muted-foreground mb-1">Sentiment</p>
+                  <p className="text-3xl font-bold text-white">{(res.sentimentScore * 100).toFixed(0)}%</p>
+                </CardContent>
+              </Card>
+            </motion.div>
+          </div>
+
+          {/* Brain Region Heatmap */}
+          <motion.div variants={itemVariants}>
+            <Card className="border-white/10 bg-white/5">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Brain className="w-5 h-5 text-primary" />
+                  Cortical Activation Map
+                </CardTitle>
+                <CardDescription>
+                  Brain region activation scores from Stage 1 of the pipeline — lateral view, left hemisphere.
+                  Colors indicate activation level (blue=low, green=mid, red=high).
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="flex flex-col justify-center">
+                    <CorticalSurface regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
                   </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
+                  <div className="h-[280px]">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <RadarChart outerRadius="70%" data={res.brainRegions}>
+                        <PolarGrid stroke="rgba(255,255,255,0.1)" />
+                        <PolarAngleAxis dataKey="name" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} />
+                        <Radar
+                          name="Activation"
+                          dataKey="score"
+                          stroke="hsl(var(--primary))"
+                          strokeWidth={2}
+                          fill="hsl(var(--primary))"
+                          fillOpacity={0.4}
+                        />
+                        <RechartsTooltip
+                          contentStyle={{ backgroundColor: "hsl(var(--card))", borderColor: "rgba(255,255,255,0.1)", borderRadius: "8px" }}
+                          itemStyle={{ color: "white" }}
+                        />
+                      </RadarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+                <div className="mt-4 space-y-1.5">
+                  {res.brainRegions.map((r) => (
+                    <div key={r.name} className="flex items-center gap-3">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                        style={{ backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default }}
+                      />
+                      <span className="text-xs text-muted-foreground w-40 truncate capitalize">{r.name}</span>
+                      <div className="flex-1 bg-white/5 rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${r.score}%`,
+                            backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default,
+                          }}
+                        />
+                      </div>
+                      <span className="text-xs text-white font-medium w-8 text-right">{Math.round(r.score)}</span>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* Swarm Personas */}
+          <motion.div variants={itemVariants}>
+            <Card className="border-white/10 bg-white/5">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Users className="w-5 h-5 text-accent" />
+                  MiroFish Swarm Reactions
+                </CardTitle>
+                <CardDescription>Simulated organic audience engagement across {res.swarmPersonas.length} AI personas</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {res.swarmPersonas.map((p, i) => (
+                    <div key={i} className="bg-black/30 border border-white/5 p-4 rounded-xl">
+                      <div className="flex justify-between items-start mb-2">
+                        <div>
+                          <h4 className="font-bold text-white text-sm">
+                            {p.name} <span className="text-muted-foreground font-normal">({p.age})</span>
+                          </h4>
+                          <p className="text-xs text-accent mt-0.5">{p.archetype}</p>
+                        </div>
+                        <div className="text-right shrink-0 ml-2">
+                          <span className="text-xs font-bold text-white">{(p.shareProb * 100).toFixed(0)}%</span>
+                          <span className="text-[10px] text-muted-foreground block">Share Prob</span>
+                        </div>
+                      </div>
+                      <p className="text-sm text-gray-300 italic">"{p.reaction}"</p>
+                      <Progress value={p.shareProb * 100} className="h-1 mt-3 bg-white/10 [&>div]:bg-accent" />
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* AutoResearch Variants with Launch to Social */}
+          <motion.div variants={itemVariants}>
+            <Card className="border-white/10 bg-white/5">
+              <CardHeader>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <Zap className="w-5 h-5 text-yellow-400" />
+                      AutoResearch Optimizations
+                    </CardTitle>
+                    <CardDescription className="mt-1">AI-generated content variants to maximize virality</CardDescription>
+                  </div>
+                  {isAuthenticated && (
+                    <div className="flex-shrink-0">
+                      {isPro ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-yellow-400/40 text-yellow-400 hover:bg-yellow-400/10"
+                          onClick={handleAutoResearchIterate}
+                          disabled={autoResearchMutation.isPending}
+                        >
+                          {autoResearchMutation.isPending ? (
+                            <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-4 h-4 mr-2" />
+                          )}
+                          Re-run Optimization
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-white/20 text-muted-foreground cursor-not-allowed opacity-60"
+                          disabled
+                          title="Upgrade to Pro to re-run AutoResearch iterations"
+                        >
+                          <Lock className="w-3 h-3 mr-1.5" />
+                          Pro Only
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {(localVariants ?? res.contentVariants).map((variant, i) => {
+                    const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
+                    return (
+                      <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
+                        <div className="absolute top-4 right-4 bg-yellow-400/10 text-yellow-400 text-xs font-bold px-2 py-1 rounded">
+                          Score: {variant.score.toFixed(0)}
+                        </div>
+                        <h4 className="font-bold text-white mb-2 pr-20">{variant.description}</h4>
+                        <ul className="space-y-2 mt-4">
+                          {variant.improvements.map((imp, j) => (
+                            <li key={j} className="flex items-start gap-2 text-sm text-muted-foreground">
+                              <Sparkles className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                              <span>{imp}</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        {/* Launch to Social button */}
+                        {isAuthenticated && (
+                          <div className="mt-4 pt-4 border-t border-white/10">
+                            {publishedVariant ? (
+                              <div className="flex items-center gap-2">
+                                <Badge className="bg-green-500/15 text-green-400 border-green-500/30 gap-1.5">
+                                  <Check className="w-3 h-3" />
+                                  {publishedVariant.scheduledAt ? "Scheduled" : "Published"}
+                                </Badge>
+                              </div>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-blue-400/40 text-blue-400 hover:bg-blue-400/10 gap-1.5 w-full"
+                                onClick={() => setPublisherPanel({ variantIndex: i, variant })}
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                Launch to Social
+                              </Button>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Real-World Performance (if published and has data) */}
+                        {publishedVariant && (
+                          <RealWorldPerformance
+                            pv={publishedVariant}
+                            onSync={() => refetchPublished()}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
         </motion.div>
-      </motion.div>
-    </div>
+      </div>
+    </>
   );
 }

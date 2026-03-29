@@ -64,3 +64,64 @@ export const usageLimitsTable = pgTable("usage_limits", {
 
 export type UsageLimit = typeof usageLimitsTable.$inferSelect;
 export type InsertUsageLimit = typeof usageLimitsTable.$inferInsert;
+
+// Postiz API key connections per user
+export const postizConnectionsTable = pgTable("postiz_connections", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().unique(),
+  apiKey: text("api_key").notNull(),
+  channelsJson: jsonb("channels_json"), // cached channel list
+  lastValidatedAt: timestamp("last_validated_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export type PostizConnection = typeof postizConnectionsTable.$inferSelect;
+export type InsertPostizConnection = typeof postizConnectionsTable.$inferInsert;
+
+// Published social variants — one per content variant that was sent to Postiz
+export const publishedVariantsTable = pgTable("published_variants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull(),
+  simulationId: varchar("simulation_id").notNull(),
+  variantIndex: integer("variant_index").notNull(), // which contentVariants[n] was published
+  postizPostId: text("postiz_post_id"), // Postiz post ID after creation
+  channelIds: jsonb("channel_ids"), // array of selected channel IDs
+  scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
+  // Frozen snapshot of predicted metrics at publish time
+  predictedScore: integer("predicted_score"),
+  predictedCtr: text("predicted_ctr"),
+  predictedShareProbability: text("predicted_share_probability"),
+  predictedViralityVelocity: text("predicted_virality_velocity"),
+  // Real engagement data from Postiz (populated after polling)
+  realImpressions: integer("real_impressions"),
+  realShares: integer("real_shares"),
+  realCtr: text("real_ctr"),
+  realReach: integer("real_reach"),
+  realEngagementRate: text("real_engagement_rate"),
+  lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
+  status: varchar("status").notNull().default("pending"), // pending | published | polling | synced | failed
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export type PublishedVariant = typeof publishedVariantsTable.$inferSelect;
+export type InsertPublishedVariant = typeof publishedVariantsTable.$inferInsert;
+
+// Per-user calibration profile — aggregated delta history
+export const userCalibrationTable = pgTable("user_calibration", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().unique(),
+  dataPointCount: integer("data_point_count").notNull().default(0),
+  // Average delta (predicted - actual), positive = overpredict, negative = underpredict
+  scoreOffset: text("score_offset").default("0"),
+  ctrOffset: text("ctr_offset").default("0"),
+  shareProbOffset: text("share_prob_offset").default("0"),
+  viralityVelocityOffset: text("virality_velocity_offset").default("0"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export type UserCalibration = typeof userCalibrationTable.$inferSelect;
+export type InsertUserCalibration = typeof userCalibrationTable.$inferInsert;

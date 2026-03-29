@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { db, simulationsTable, uploadsTable, usersTable, simulationResultsTable, usageEventsTable } from "@workspace/db";
+import { db, simulationsTable, uploadsTable, usersTable, simulationResultsTable, usageEventsTable, userCalibrationTable } from "@workspace/db";
 import { eq, desc, inArray } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
@@ -458,6 +458,53 @@ async function runSimulationPipeline(
     }
 
     result = { ...result, inferenceMode };
+
+    // Apply per-user calibration offsets to adjust predicted scores based on historical accuracy
+    const [simForCalibration] = await db
+      .select({ userId: simulationsTable.userId })
+      .from(simulationsTable)
+      .where(eq(simulationsTable.id, simulationId));
+
+    if (simForCalibration?.userId) {
+      const [calibration] = await db
+        .select()
+        .from(userCalibrationTable)
+        .where(eq(userCalibrationTable.userId, simForCalibration.userId));
+
+      if (calibration && calibration.dataPointCount > 0) {
+        const scoreOffset = parseFloat(calibration.scoreOffset ?? "0");
+        const ctrOffset = parseFloat(calibration.ctrOffset ?? "0");
+        const shareProbOffset = parseFloat(calibration.shareProbOffset ?? "0");
+        const velocityOffset = parseFloat(calibration.viralityVelocityOffset ?? "0");
+
+        const rawScore = typeof result.neuralViralityScore === "number" ? result.neuralViralityScore : 0;
+        const calibratedScore = Math.min(99, Math.max(10, Math.round(rawScore - scoreOffset)));
+
+        const rawCtr = typeof result.predictedCtr === "number" ? result.predictedCtr : 0;
+        const calibratedCtr = Math.round(Math.max(0, rawCtr - ctrOffset) * 10) / 10;
+
+        const rawShareProb = typeof result.shareProbability === "number" ? result.shareProbability : 0;
+        const calibratedShareProb = Math.round(Math.min(1, Math.max(0, rawShareProb - shareProbOffset)) * 100) / 100;
+
+        const rawVelocity = typeof result.viralityVelocity === "number" ? result.viralityVelocity : 0;
+        const calibratedVelocity = Math.round(Math.max(0, rawVelocity - velocityOffset) * 100) / 100;
+
+        result = {
+          ...result,
+          neuralViralityScore: calibratedScore,
+          predictedCtr: calibratedCtr,
+          shareProbability: calibratedShareProb,
+          viralityVelocity: calibratedVelocity,
+          calibration: {
+            dataPointCount: calibration.dataPointCount,
+            scoreOffset,
+            ctrOffset,
+            shareProbOffset,
+            velocityOffset,
+          },
+        };
+      }
+    }
 
     await db
       .update(simulationsTable)

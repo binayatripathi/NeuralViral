@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { authRouter } from "./auth";
 import { stripeRouter } from "./stripe";
 import { simulateRouter } from "./simulate";
+import { postizRouter, pollPublishedPosts } from "./postiz";
 import { db, simulationsTable, uploadsTable, type Simulation } from "@workspace/db";
 import { eq, or } from "drizzle-orm";
 
@@ -30,6 +31,9 @@ router.use("/", stripeRouter);
 
 // Simulation routes (upload, simulate, simulations, usage)
 router.use("/", simulateRouter);
+
+// Postiz publishing routes
+router.use("/", postizRouter);
 
 // GET /api/results/:id — result endpoint supporting:
 //   1. Owner access (authenticated user owns the simulation)
@@ -271,5 +275,13 @@ router.get(
     });
   },
 );
+
+// Start background Postiz analytics poller — runs every 15 minutes
+const POLL_INTERVAL_MS = 15 * 60 * 1000;
+setInterval(() => {
+  pollPublishedPosts().catch((err) =>
+    console.error("[PostizPoller] Interval error:", err),
+  );
+}, POLL_INTERVAL_MS);
 
 export default router;
