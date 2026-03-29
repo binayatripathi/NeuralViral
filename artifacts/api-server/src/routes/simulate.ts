@@ -394,68 +394,92 @@ async function runSimulationPipeline(
       .from(uploadsTable)
       .where(eq(uploadsTable.id, uploadId));
 
-    let result: Record<string, unknown>;
-    let inferenceMode: "gpu" | "ai-integrations" | "demo";
+    let result: Record<string, unknown> = {};
+    let inferenceMode: "gpu" | "ai-integrations" | "demo" | undefined = undefined;
     const contentType = upload?.contentType ?? "image";
     const contentUrl = upload?.url ?? null;
 
-    // Pipeline routing (strict priority order — no silent fallback in production):
+    // Pipeline routing (priority order with graceful degradation):
     //   1. MODAL_TOKEN_ID set AND TRIBE_ENDPOINT_URL configured AND not a demo → Modal GPU
-    //   2. AI_INTEGRATIONS_DEV=true → LLM approximation (dev/staging only, explicit opt-in)
-    //   3. isDemo OR DEMO_MODE=true → demo data (explicit opt-in; demo sims never enter GPU/LLM paths)
-    //   4. none configured → hard failure
+    //      If Modal GPU fails (any HTTP or network error), falls through to the next available backend.
+    //   2. AI_INTEGRATIONS_DEV=true AND AI_INTEGRATIONS_OPENAI_BASE_URL set → LLM approximation
+    //      Used as explicit opt-in (dev/staging) or as automatic fallback when Modal GPU is unavailable.
+    //   3. isDemo OR DEMO_MODE=true → demo data (explicit opt-in; demo sims skip GPU/LLM paths)
+    //   4. No fallback available → hard failure with descriptive error
     //
     // Demo simulations are always routed to the demo path regardless of MODAL_TOKEN_ID — this
     // prevents unauthenticated/anonymous users from triggering expensive GPU workloads.
     // TRIBE_ENDPOINT_URL must also be set; MODAL_TOKEN_ID alone is not enough (endpoints need deployment).
 
+    let modalFailed = false;
     if (process.env.MODAL_TOKEN_ID && process.env.TRIBE_ENDPOINT_URL && upload && !isDemo) {
-      await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
-      await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
-      await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
-      result = await callModalServices(upload);
-      inferenceMode = "gpu";
-    } else if (process.env.AI_INTEGRATIONS_DEV === "true" && process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
-      await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
-      const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
-      await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
-      const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
-      await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
-      const autoResearchOutput = await runAutoResearchStage(tribeOutput, miroFishOutput, contentType);
-      const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
-      const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
-        autoResearchOutput.optimizedViralityScore * 0.40 +
-        tribeOutput.attentionScore * 100 * 0.25 +
-        tribeOutput.rewardActivation * 100 * 0.20 +
-        miroFishOutput.propagationFactor * 100 * 0.15,
-      )));
-      result = {
-        neuralViralityScore,
-        predictedCtr: Math.round(autoResearchOutput.predictedCtr * 10) / 10,
-        predictedShareVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
-        shareProbability: Math.round(avgShareProb * 100) / 100,
-        viralityVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
-        sentimentScore: Math.round(miroFishOutput.sentimentScore * 100) / 100,
-        brainRegions: tribeOutput.brainRegions,
-        swarmPersonas: miroFishOutput.swarmPersonas,
-        contentVariants: autoResearchOutput.contentVariants,
-        tribeRawOutput: tribeOutput,
-        miroFishRawOutput: miroFishOutput,
-      };
-      inferenceMode = "ai-integrations";
-    } else if (isDemo || process.env.DEMO_MODE === "true") {
-      await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running demo swarm simulation…");
-      await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking demo content variants…");
-      const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl);
-      result = { ...demoAnalysis };
-      inferenceMode = "demo";
-    } else {
-      throw new Error(
-        "No inference backend configured. " +
-        "Set MODAL_TOKEN_ID (GPU pipeline), AI_INTEGRATIONS_DEV=true (LLM pipeline), " +
-        "or DEMO_MODE=true (demo only). " +
-        "See README for deployment configuration."
-      );
+      try {
+        await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
+        await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
+        await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
+        result = await callModalServices(upload);
+        inferenceMode = "gpu";
+      } catch (modalErr) {
+        const reason = modalErr instanceof Error ? modalErr.message : String(modalErr);
+        console.warn(`[NeuralViral] Modal GPU pipeline failed (${reason}), attempting fallback…`);
+        modalFailed = true;
+      }
+    }
+
+    if (!inferenceMode) {
+      if (process.env.AI_INTEGRATIONS_DEV === "true" && process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
+        if (modalFailed) {
+          await updateStatus("running_tribe", 25, "TRIBE v2 (stage 1/3): Modal GPU unavailable — falling back to LLM pipeline…");
+        } else {
+          await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
+        }
+        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
+        await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
+        const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
+        await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
+        const autoResearchOutput = await runAutoResearchStage(tribeOutput, miroFishOutput, contentType);
+        const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
+        const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
+          autoResearchOutput.optimizedViralityScore * 0.40 +
+          tribeOutput.attentionScore * 100 * 0.25 +
+          tribeOutput.rewardActivation * 100 * 0.20 +
+          miroFishOutput.propagationFactor * 100 * 0.15,
+        )));
+        result = {
+          neuralViralityScore,
+          predictedCtr: Math.round(autoResearchOutput.predictedCtr * 10) / 10,
+          predictedShareVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
+          shareProbability: Math.round(avgShareProb * 100) / 100,
+          viralityVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
+          sentimentScore: Math.round(miroFishOutput.sentimentScore * 100) / 100,
+          brainRegions: tribeOutput.brainRegions,
+          swarmPersonas: miroFishOutput.swarmPersonas,
+          contentVariants: autoResearchOutput.contentVariants,
+          tribeRawOutput: tribeOutput,
+          miroFishRawOutput: miroFishOutput,
+        };
+        inferenceMode = "ai-integrations";
+      } else if (isDemo || process.env.DEMO_MODE === "true") {
+        await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running demo swarm simulation…");
+        await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking demo content variants…");
+        const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl);
+        result = { ...demoAnalysis };
+        inferenceMode = "demo";
+      } else if (modalFailed) {
+        throw new Error(
+          "Modal GPU pipeline failed and no fallback is configured. " +
+          "To enable LLM fallback, set both AI_INTEGRATIONS_DEV=true and AI_INTEGRATIONS_OPENAI_BASE_URL. " +
+          "Alternatively, set DEMO_MODE=true for demo-only mode. " +
+          "See README for deployment configuration."
+        );
+      } else {
+        throw new Error(
+          "No inference backend configured. " +
+          "Set MODAL_TOKEN_ID (GPU pipeline), AI_INTEGRATIONS_DEV=true (LLM pipeline), " +
+          "or DEMO_MODE=true (demo only). " +
+          "See README for deployment configuration."
+        );
+      }
     }
 
     result = { ...result, inferenceMode };
