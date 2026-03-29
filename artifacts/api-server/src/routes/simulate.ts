@@ -547,9 +547,10 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   };
 
   // Stage 1: TRIBE v2 cortical encoding
+  // Timeout: 360s — accommodates cold-start (~30–60s) + GPU model load (~2–5 min) + inference
   let tribeData: Record<string, unknown>;
   try {
-    const tribeRes = await axios.post(tribeEndpoint, payload, { headers, timeout: 60_000 });
+    const tribeRes = await axios.post(tribeEndpoint, payload, { headers, timeout: 360_000 });
     tribeData = tribeRes.data as Record<string, unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -557,6 +558,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   }
 
   // Stage 2: MiroFish-Offline swarm simulation (tribe_score is the sequential dependency)
+  // Timeout: 180s — cold-start only, no large GPU model to load
   let mirofishData: Record<string, unknown>;
   const mirofishPayload = {
     ...payload,
@@ -564,7 +566,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     content_description: `${upload.contentType} advertisement`,
   };
   try {
-    const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 60_000 });
+    const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 180_000 });
     mirofishData = mirofishRes.data as Record<string, unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -572,6 +574,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   }
 
   // Stage 3: AutoResearch optimization (neural_score + MiroFish outputs are sequential deps)
+  // Timeout: 180s — cold-start only, no large GPU model to load
   const swarmReactions = (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? [];
   const autoPayload = {
     content_type: upload.contentType,
@@ -583,7 +586,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   };
   let autoData: Record<string, unknown>;
   try {
-    const autoRes = await axios.post(autoresearchEndpoint, autoPayload, { headers, timeout: 60_000 });
+    const autoRes = await axios.post(autoresearchEndpoint, autoPayload, { headers, timeout: 180_000 });
     autoData = autoRes.data as Record<string, unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

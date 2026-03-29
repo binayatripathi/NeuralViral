@@ -140,7 +140,9 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
 
 // SSE: live simulation status stream
 // GET /api/simulations/:id/stream
-// Streams status updates every 1.5s until completed/failed (or timeout at 60s)
+// Streams status updates every 1.5s until completed/failed (or timeout at 780s).
+// A comment-line heartbeat is sent every 15s to prevent proxy/browser connection drops
+// during the TRIBE v2 cold-start window (can take up to 5+ min on first call).
 router.get(
   "/simulations/:id/stream",
   async (req: Request, res: Response) => {
@@ -154,12 +156,28 @@ router.get(
     const { db, simulationsTable } = await import("@workspace/db");
     const { eq } = await import("drizzle-orm");
 
-    const MAX_MS = 60_000;
+    // 780s = 13 min: covers the full sequential worst-case pipeline duration
+    // (360s TRIBE v2 cold-start + 180s MiroFish + 180s AutoResearch = 720s max) with 60s margin.
+    const MAX_MS = 780_000;
     const POLL_MS = 1_500;
+    const HEARTBEAT_MS = 15_000;
     const deadline = Date.now() + MAX_MS;
 
     const sendEvent = (data: object) => {
       res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    // SSE comment-line ping — keeps the connection alive through proxies and browsers
+    // that would otherwise close an idle connection after ~30s.
+    const heartbeatInterval = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(`: heartbeat\n\n`);
+      }
+    }, HEARTBEAT_MS);
+
+    const cleanup = () => {
+      clearInterval(heartbeatInterval);
+      if (!res.writableEnded) res.end();
     };
 
     const poll = async () => {
@@ -170,7 +188,7 @@ router.get(
 
       if (!sim) {
         sendEvent({ error: "Not found" });
-        res.end();
+        cleanup();
         return;
       }
 
@@ -178,7 +196,7 @@ router.get(
       const isDemo = sim.isDemo === "true";
       if (!isDemo && sim.userId !== (req.user?.id ?? null)) {
         sendEvent({ error: "Forbidden" });
-        res.end();
+        cleanup();
         return;
       }
 
@@ -192,23 +210,23 @@ router.get(
       });
 
       if (sim.status === "completed" || sim.status === "failed") {
-        res.end();
+        cleanup();
         return;
       }
 
       if (Date.now() >= deadline) {
         sendEvent({ error: "Stream timeout — poll /status instead" });
-        res.end();
+        cleanup();
         return;
       }
 
       setTimeout(() => {
-        if (!res.writableEnded) poll().catch(() => res.end());
+        if (!res.writableEnded) poll().catch(() => cleanup());
       }, POLL_MS);
     };
 
-    req.on("close", () => res.end());
-    poll().catch(() => res.end());
+    req.on("close", () => cleanup());
+    poll().catch(() => cleanup());
   },
 );
 
