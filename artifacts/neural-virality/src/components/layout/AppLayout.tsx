@@ -1,10 +1,11 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
-import { Brain, Activity, Settings, LogOut, Sparkles, CreditCard } from "lucide-react";
+import { Activity, Settings, LogOut, Sparkles, CreditCard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
+import NeuralViralLogo from "@/components/NeuralViralLogo";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, login, logout, isLoading } = useAuth();
@@ -23,13 +24,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <nav className="sticky top-0 z-50 border-b border-white/5 bg-background/60 backdrop-blur-xl supports-[backdrop-filter]:bg-background/40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center h-16">
-            <Link href="/" className="flex items-center gap-2 group">
-              <div className="bg-primary/10 p-2 rounded-xl group-hover:bg-primary/20 transition-colors">
-                <Brain className="w-6 h-6 text-primary" />
-              </div>
-              <span className="font-display font-bold text-xl tracking-tight">
-                Neural<span className="text-primary">Viral</span>
-              </span>
+            <Link href="/" className="flex items-center group">
+              <NeuralViralLogo size={36} dark showWordmark />
             </Link>
 
             <div className="flex items-center gap-6">

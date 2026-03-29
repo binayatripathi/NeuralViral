@@ -1,9 +1,10 @@
 import React from "react";
 import { Link } from "wouter";
-import { Brain, Users, Zap, ArrowRight, Sparkles } from "lucide-react";
+import { Users, Zap, ArrowRight, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@workspace/replit-auth-web";
 import { motion } from "framer-motion";
+import { NeuralViralIcon } from "@/components/NeuralViralLogo";
 
 export default function Landing() {
   const { isAuthenticated, login } = useAuth();
@@ -94,7 +95,7 @@ export default function Landing() {
         >
           <div className="bg-white/5 border border-white/10 rounded-2xl p-8 backdrop-blur-sm relative overflow-hidden group hover:border-primary/50 transition-colors">
             <div className="absolute top-0 right-0 w-32 h-32 bg-primary/10 rounded-full blur-3xl group-hover:bg-primary/20 transition-all" />
-            <Brain className="w-10 h-10 text-primary mb-6" />
+            <div className="mb-6"><NeuralViralIcon size={40} dark /></div>
             <h3 className="text-xl font-bold mb-3 text-white">TRIBE v2 Encoding</h3>
             <p className="text-muted-foreground">Meta FAIR's 980M-param multimodal model simulates human brain region activation in response to your content.</p>
           </div>
