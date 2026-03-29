@@ -1,4 +1,4 @@
-# Modal Labs GPU services for NeuralVirality
+# Modal Labs GPU services for NeuralViral
 # Deploy with: modal deploy modal-services/tribe_v2_service.py
 #              modal deploy modal-services/mirofish_service.py
 #              modal deploy modal-services/autoresearch_service.py

@@ -47,13 +47,13 @@ export default function Pricing() {
     }
   };
 
-  // Select the NeuralVirality Pro product by name to avoid routing to the wrong plan
+  // Select the NeuralViral Pro product by name to avoid routing to the wrong plan
   // when multiple Stripe products are active in the account.
   const allProducts = productsData?.data as StripeProduct[] | undefined;
   const proProduct = allProducts?.find(
     (p) =>
-      p.name?.toLowerCase().includes("neuralvirality pro") ||
-      p.name?.toLowerCase().includes("neural virality pro") ||
+      p.name?.toLowerCase().includes("neuralviral pro") ||
+      p.name?.toLowerCase().includes("neural viral pro") ||
       p.name?.toLowerCase().includes("pro")
   ) ?? allProducts?.[0];
   const proPrice = proProduct?.prices?.[0];
@@ -62,7 +62,7 @@ export default function Pricing() {
     <div className="flex-1 w-full py-20 px-4">
       <div className="max-w-3xl mx-auto text-center mb-12">
         <h1 className="text-4xl md:text-5xl font-display font-extrabold text-white mb-4">Simple, transparent pricing</h1>
-        <p className="text-xl text-muted-foreground">Unlock unlimited neural virality simulations to supercharge your content strategy.</p>
+        <p className="text-xl text-muted-foreground">Unlock unlimited NeuralViral simulations to supercharge your content strategy.</p>
       </div>
 
       <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -80,7 +80,7 @@ export default function Pricing() {
             <ul className="space-y-3">
               {[
                 "5 free simulations per month",
-                "Full Neural Virality Score",
+                "Full NeuralViral Score",
                 "Brain Region Encodings",
                 "Basic Swarm Reactions",
                 "Standard Email Support"

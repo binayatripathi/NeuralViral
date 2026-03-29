@@ -1,5 +1,5 @@
 """
-Pytest configuration for NeuralVirality pipeline contract tests.
+Pytest configuration for NeuralViral pipeline contract tests.
 
 By default, tests run in fixture mode (USE_FIXTURES=1) so they pass
 without live Modal credentials. Set USE_FIXTURES=0 and provide the
@@ -13,4 +13,4 @@ import pytest
 def pytest_configure(config):
     use_fixtures = os.getenv("USE_FIXTURES", "1")
     mode = "fixture" if use_fixtures == "1" else "live-endpoint"
-    print(f"\nNeuralVirality contract tests running in {mode} mode")
+    print(f"\nNeuralViral contract tests running in {mode} mode")

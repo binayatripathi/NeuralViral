@@ -46,7 +46,7 @@ stripeRouter.get(
 );
 
 // Create checkout session
-// Server-side allowlist of approved NeuralVirality Pro plan price IDs.
+// Server-side allowlist of approved NeuralViral Pro plan price IDs.
 // The client sends a price ID; we verify it matches one of these before
 // creating a Stripe session — prevents subscribing to arbitrary prices.
 const ALLOWED_PRICE_IDS = new Set(

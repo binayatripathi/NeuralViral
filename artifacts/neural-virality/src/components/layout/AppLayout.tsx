@@ -28,7 +28,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 <Brain className="w-6 h-6 text-primary" />
               </div>
               <span className="font-display font-bold text-xl tracking-tight">
-                Neural<span className="text-primary">Virality</span>
+                Neural<span className="text-primary">Viral</span>
               </span>
             </Link>
 

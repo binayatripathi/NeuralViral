@@ -475,7 +475,7 @@ async function runSimulationPipeline(
       result,
     });
 
-    console.log(`[NeuralVirality] Simulation ${simulationId} completed | mode=${inferenceMode} | shareToken=${updatedSim?.shareToken ?? "none"}`);
+    console.log(`[NeuralViral] Simulation ${simulationId} completed | mode=${inferenceMode} | shareToken=${updatedSim?.shareToken ?? "none"}`);
   } catch (err) {
     console.error("Pipeline error:", err);
     await db
@@ -513,7 +513,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
 
   // Endpoint URLs must be set explicitly as environment variables after modal deploy.
   // TRIBE_ENDPOINT_URL, MIROFISH_ENDPOINT_URL, AUTORESEARCH_ENDPOINT_URL
-  // are the deployed Modal web endpoint URLs (e.g. https://myorg--neuralvirality-tribe-predict.modal.run).
+  // are the deployed Modal web endpoint URLs (e.g. https://myorg--neuralviral-tribe-predict.modal.run).
   // Using env vars avoids brittle dynamic URL construction from orgName + app name patterns.
   const tribeEndpoint = process.env.TRIBE_ENDPOINT_URL;
   const mirofishEndpoint = process.env.MIROFISH_ENDPOINT_URL;

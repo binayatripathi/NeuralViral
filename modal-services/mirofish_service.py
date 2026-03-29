@@ -1,4 +1,4 @@
-"""MiroFish-Offline Modal Service — NeuralVirality
+"""MiroFish-Offline Modal Service — NeuralViral
 
 Integrates nikmcfly/MiroFish-Offline (OASIS-based multi-agent social simulation).
 Architecture mirrors MiroFish's own run_twitter_simulation.py script:
@@ -10,8 +10,8 @@ LLM backbone: OpenAI chat completions (Replit AI Integration proxy).
 Graph store: Neo4j AuraDB (optional — gracefully skipped when unavailable).
 
 Required Modal secrets:
-  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL
-  neuralvirality-neo4j (optional): NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD
+  neuralviral-openai: OPENAI_API_KEY, OPENAI_BASE_URL
+  neuralviral-neo4j (optional): NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD
 """
 
 import modal
@@ -22,7 +22,7 @@ import tempfile
 import asyncio
 import sqlite3
 
-app = modal.App("neuralvirality-mirofish")
+app = modal.App("neuralviral-mirofish")
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -44,11 +44,11 @@ image = (
 )
 
 try:
-    neo4j_secret = modal.Secret.from_name("neuralvirality-neo4j")
+    neo4j_secret = modal.Secret.from_name("neuralviral-neo4j")
 except Exception:
     neo4j_secret = None
 
-_cls_secrets = [modal.Secret.from_name("neuralvirality-openai")]
+_cls_secrets = [modal.Secret.from_name("neuralviral-openai")]
 if neo4j_secret is not None:
     _cls_secrets.append(neo4j_secret)
 
@@ -343,7 +343,7 @@ async def _run_oasis_simulation(
 
 def _extract_metrics(db_path: str, tribe_score: float) -> dict:
     """
-    Read the OASIS SQLite database and derive NeuralVirality output metrics.
+    Read the OASIS SQLite database and derive NeuralViral output metrics.
     Tables: post (id, content, agent_id, created_at), action (type, agent_id, post_id).
     """
     if not os.path.exists(db_path):
@@ -444,7 +444,7 @@ def health() -> dict:
     return {"service": "mirofish", "status": "ok"}
 
 
-# ── Web endpoint (called by NeuralVirality API server) ────────────────────────
+# ── Web endpoint (called by NeuralViral API server) ───────────────────────────
 @app.function(
     image=image,
     secrets=_cls_secrets,

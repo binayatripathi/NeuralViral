@@ -162,7 +162,7 @@ export default function Result() {
                 <div className="absolute top-0 right-0 w-full h-full bg-gradient-to-br from-primary/10 via-transparent to-accent/10 opacity-50 pointer-events-none" />
               )}
               <CardHeader className="text-center pb-2 relative z-10">
-                <CardTitle className="text-white">Neural Virality Score</CardTitle>
+                <CardTitle className="text-white">NeuralViral Score</CardTitle>
                 <CardDescription>Predicted overall performance</CardDescription>
               </CardHeader>
               <CardContent className="flex justify-center items-center py-8 relative z-10">

@@ -1,5 +1,5 @@
 /**
- * NeuralVirality LLM Approximation Pipeline
+ * NeuralViral LLM Approximation Pipeline
  *
  * This module is the FALLBACK path used when Modal GPU services are not configured
  * or are unavailable. It uses Replit AI Integrations (OpenAI-compatible) to

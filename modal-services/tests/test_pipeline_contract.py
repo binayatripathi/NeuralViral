@@ -1,5 +1,5 @@
 """
-NeuralVirality pipeline integration / contract tests.
+NeuralViral pipeline integration / contract tests.
 
 These tests run against the live Modal endpoints when endpoint URLs are set,
 or validate against pre-recorded contract fixtures when running in CI / offline.

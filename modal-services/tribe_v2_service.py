@@ -1,17 +1,17 @@
-"""TRIBE v2 Modal Service — NeuralVirality
+"""TRIBE v2 Modal Service — NeuralViral
 
 Brain encoding model: facebook/tribev2 (Meta FAIR).
 Predicts fMRI cortical responses to video/audio/text stimuli.
 The virality score is derived from mean activation of reward-relevant ROIs.
 
-Required Modal secret: neuralvirality-hf-token (HF_TOKEN for gated model download).
+Required Modal secret: neuralviral-hf-token (HF_TOKEN for gated model download).
 Deploy: modal deploy modal-services/tribe_v2_service.py
 """
 
 import modal
 import os
 
-app = modal.App("neuralvirality-tribe")
+app = modal.App("neuralviral-tribe")
 
 tribe_image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -33,14 +33,14 @@ tribe_image = (
     .env({"HF_HUB_CACHE": "/cache"})
 )
 
-model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
+model_cache = modal.Volume.from_name("neuralviral-model-cache", create_if_missing=True)
 
 
 @app.cls(
     gpu="A10G",
     image=tribe_image,
     volumes={"/cache": model_cache},
-    secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
+    secrets=[modal.Secret.from_name("neuralviral-hf-token")],
     timeout=600,
     scaledown_window=60,
 )
@@ -209,7 +209,7 @@ def _aggregate_rois(preds: "np.ndarray") -> list:
     return result
 
 
-# ── Health endpoint — probed by NeuralVirality API ────────────────────────────
+# ── Health endpoint — probed by NeuralViral API ───────────────────────────────
 @app.function(image=tribe_image, timeout=10)
 @modal.fastapi_endpoint(method="GET")
 def health() -> dict:
@@ -220,13 +220,13 @@ def health() -> dict:
 @app.function(
     image=tribe_image,
     volumes={"/cache": model_cache},
-    secrets=[modal.Secret.from_name("neuralvirality-hf-token")],
+    secrets=[modal.Secret.from_name("neuralviral-hf-token")],
     timeout=120,
 )
 @modal.fastapi_endpoint(method="POST")
 def predict(body: dict) -> dict:
     """
-    HTTP entry-point called by NeuralVirality API server.
+    HTTP entry-point called by NeuralViral API server.
 
     Body:
       file_b64:     str | null — base64-encoded file bytes

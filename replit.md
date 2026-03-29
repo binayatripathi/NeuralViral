@@ -1,8 +1,8 @@
-# NeuralVirality
+# NeuralViral
 
 **AI-powered viral potential predictor for ads and social content.**
 
-Upload a video, image, or URL and get a Neural Virality Score (0–100) from three real AI models running in sequence:
+Upload a video, image, or URL and get a NeuralViral Score (0–100) from three real AI models running in sequence:
 1. **TRIBE v2** — Meta FAIR's 980M-param multimodal brain encoding model (facebookresearch/tribev2 + facebook/tribev2 HuggingFace)
 2. **MiroFish-Offline** — nikmcfly/MiroFish-Offline multi-agent social simulation (Flask+Neo4j architecture, LLM-driven)
 3. **AutoResearch** — karpathy/autoresearch autonomous GPU optimization loop for content variant generation
@@ -116,7 +116,7 @@ Without it (development), deterministic demo results are returned.
 ```bash
 pip install modal
 modal token set --token-id $MODAL_TOKEN_ID --token-secret $MODAL_TOKEN_SECRET
-modal secret create neuralvirality-hf-token HF_TOKEN=<your-hf-token>
+modal secret create neuralviral-hf-token HF_TOKEN=<your-hf-token>
 bash modal-services/deploy.sh
 ```
 

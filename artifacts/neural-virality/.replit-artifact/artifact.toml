@@ -1,6 +1,6 @@
 kind = "web"
 previewPath = "/"
-title = "NeuralVirality"
+title = "NeuralViral"
 version = "1.0.0"
 id = "artifacts/neural-virality"
 router = "path"

@@ -12,7 +12,7 @@ Setup verifies:
 No fallback LLM loop — fails hard on any of the above.
 
 Required secrets (Modal):
-  neuralvirality-openai: OPENAI_API_KEY, OPENAI_BASE_URL
+  neuralviral-openai: OPENAI_API_KEY, OPENAI_BASE_URL
 """
 
 import modal
@@ -22,7 +22,7 @@ import pathlib
 import subprocess
 import tempfile
 
-app = modal.App("neuralvirality-autoresearch")
+app = modal.App("neuralviral-autoresearch")
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -39,7 +39,7 @@ image = (
     .env({"PYTHONPATH": "/opt/autoresearch"})
 )
 
-model_cache = modal.Volume.from_name("neuralvirality-model-cache", create_if_missing=True)
+model_cache = modal.Volume.from_name("neuralviral-model-cache", create_if_missing=True)
 
 
 def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
@@ -78,7 +78,7 @@ def _discover_entrypoint(repo: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
 @app.cls(
     image=image,
     volumes={"/cache": model_cache},
-    secrets=[modal.Secret.from_name("neuralvirality-openai")],
+    secrets=[modal.Secret.from_name("neuralviral-openai")],
     timeout=600,
     scaledown_window=60,
 )
@@ -205,7 +205,7 @@ def health() -> dict:
 @app.function(
     image=image,
     volumes={"/cache": model_cache},
-    secrets=[modal.Secret.from_name("neuralvirality-openai")],
+    secrets=[modal.Secret.from_name("neuralviral-openai")],
     timeout=120,
 )
 @modal.fastapi_endpoint(method="POST")

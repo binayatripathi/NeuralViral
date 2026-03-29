@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: Api
+  title: NeuralViral API
   version: 0.1.0
-  description: NeuralVirality API
+  description: NeuralViral API
 servers:
   - url: /api
     description: Base API path
@@ -106,7 +106,7 @@ paths:
     post:
       operationId: runSimulation
       tags: [simulations]
-      summary: Start a neural virality simulation
+      summary: Start a NeuralViral simulation
       requestBody:
         required: true
         content:
