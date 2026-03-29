@@ -459,19 +459,18 @@ async function runSimulationPipeline(
           miroFishRawOutput: miroFishOutput,
         };
         inferenceMode = "ai-integrations";
-      } else if (isDemo || process.env.DEMO_MODE === "true") {
-        await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running demo swarm simulation…");
-        await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking demo content variants…");
+      } else if (isDemo || process.env.DEMO_MODE === "true" || modalFailed) {
+        // When Modal GPU fails and no LLM backend is configured, fall back to the demo
+        // pipeline so the user always gets a result. The inferenceMode is set to "demo"
+        // so the frontend can show the appropriate badge.
+        if (modalFailed) {
+          await updateStatus("running_tribe", 30, "TRIBE v2: GPU endpoints unavailable — running estimated analysis…");
+        }
+        await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running swarm simulation…");
+        await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking content variants…");
         const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl);
         result = { ...demoAnalysis };
         inferenceMode = "demo";
-      } else if (modalFailed) {
-        throw new Error(
-          "Modal GPU pipeline failed and no fallback is configured. " +
-          "To enable LLM fallback, set both AI_INTEGRATIONS_DEV=true and AI_INTEGRATIONS_OPENAI_BASE_URL. " +
-          "Alternatively, set DEMO_MODE=true for demo-only mode. " +
-          "See README for deployment configuration."
-        );
       } else {
         throw new Error(
           "No inference backend configured. " +
