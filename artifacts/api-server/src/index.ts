@@ -3,6 +3,25 @@ import { logger } from "./lib/logger";
 import { getStripeSecretKey } from "./stripeClient";
 import { runMigrations } from "stripe-replit-sync";
 
+// Validate TRIBE_ENDPOINT_URL points to the live app (neuralviral-tribe), not the stale one.
+const tribeUrl = process.env.TRIBE_ENDPOINT_URL;
+if (tribeUrl) {
+  const isStaleApp = tribeUrl.includes("neuralvirality-tribe") && !tribeUrl.includes("neuralviral-tribe-");
+  if (isStaleApp) {
+    logger.warn(
+      { tribeUrl },
+      "TRIBE_ENDPOINT_URL appears to point to the stopped 'neuralvirality-tribe' app. " +
+      "Update it to https://binayatripathi--neuralviral-tribe-predict.modal.run"
+    );
+  } else if (!tribeUrl.includes("neuralviral-tribe")) {
+    logger.warn(
+      { tribeUrl },
+      "TRIBE_ENDPOINT_URL does not match expected 'neuralviral-tribe' app pattern. " +
+      "Expected: https://binayatripathi--neuralviral-tribe-predict.modal.run"
+    );
+  }
+}
+
 const rawPort = process.env["PORT"];
 
 if (!rawPort) {

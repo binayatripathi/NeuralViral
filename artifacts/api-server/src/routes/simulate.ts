@@ -619,9 +619,12 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   try {
     const tribeRes = await axios.post(tribeEndpoint, payload, { headers, timeout: 360_000 });
     tribeData = tribeRes.data as Record<string, unknown>;
-  } catch (err) {
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`TRIBE v2 (Modal) failed: ${msg}`);
+    throw new Error(
+      `TRIBE v2 (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${tribeEndpoint}: ${msg}`
+    );
   }
 
   // Stage 2: MiroFish-Offline swarm simulation (tribe_score is the sequential dependency)
@@ -635,9 +638,12 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   try {
     const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 180_000 });
     mirofishData = mirofishRes.data as Record<string, unknown>;
-  } catch (err) {
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`MiroFish-Offline (Modal) failed: ${msg}`);
+    throw new Error(
+      `MiroFish-Offline (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${mirofishEndpoint}: ${msg}`
+    );
   }
 
   // Stage 3: AutoResearch optimization (neural_score + MiroFish outputs are sequential deps)
@@ -655,9 +661,12 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   try {
     const autoRes = await axios.post(autoresearchEndpoint, autoPayload, { headers, timeout: 180_000 });
     autoData = autoRes.data as Record<string, unknown>;
-  } catch (err) {
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`AutoResearch (Modal) failed: ${msg}`);
+    throw new Error(
+      `AutoResearch (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${autoresearchEndpoint}: ${msg}`
+    );
   }
 
   // Normalise MiroFish swarm_personas → frontend schema {name, age, archetype, shareProb, reaction}.

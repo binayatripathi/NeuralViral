@@ -97,12 +97,15 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
   let provider: string | null = null;
 
   if (modalConfigured) {
-    // Probe the actual deployed TRIBE v2 endpoint (primary service) for a real health check.
-    // Falls back to MiroFish, then AutoResearch if TRIBE_ENDPOINT_URL is not configured.
-    const tribeUrl = process.env.TRIBE_ENDPOINT_URL;
-    const mirofishUrl = process.env.MIROFISH_ENDPOINT_URL;
-    const autoresearchUrl = process.env.AUTORESEARCH_ENDPOINT_URL;
-    const probeUrl = tribeUrl ?? mirofishUrl ?? autoresearchUrl;
+    // Each Modal service has a dedicated health function at a separate URL.
+    // Use TRIBE_HEALTH_URL / MIROFISH_HEALTH_URL / AUTORESEARCH_HEALTH_URL when set.
+    // Fall back to a lightweight GET on the predict endpoint URL if health URLs are absent.
+    const tribeHealthUrl = process.env.TRIBE_HEALTH_URL ?? process.env.TRIBE_ENDPOINT_URL ?? null;
+    const mirofishHealthUrl = process.env.MIROFISH_HEALTH_URL ?? process.env.MIROFISH_ENDPOINT_URL ?? null;
+    const autoresearchHealthUrl = process.env.AUTORESEARCH_HEALTH_URL ?? process.env.AUTORESEARCH_ENDPOINT_URL ?? null;
+
+    // Prefer the TRIBE health URL as the primary probe target.
+    const probeUrl = tribeHealthUrl ?? mirofishHealthUrl ?? autoresearchHealthUrl;
 
     if (!probeUrl) {
       // MODAL_TOKEN_ID is set but no service endpoint URLs configured yet —
@@ -111,7 +114,8 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
       provider = null;
     } else {
       try {
-        const resp = await fetch(`${probeUrl}/health`, { signal: AbortSignal.timeout(5000) });
+        // Health URLs point directly to the health function endpoint (GET /), not /health suffix.
+        const resp = await fetch(probeUrl, { signal: AbortSignal.timeout(5000) });
         if (resp.ok) {
           available = true;
           mode = "gpu";
