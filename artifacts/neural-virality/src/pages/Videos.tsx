@@ -412,10 +412,10 @@ export default function Videos() {
               Marketing Videos
             </span>
             <h1 className="text-4xl md:text-5xl font-display font-extrabold tracking-tight text-white mb-4">
-              NeuralVirality in Motion
+              NeuralViral in Motion
             </h1>
             <p className="text-muted-foreground text-lg max-w-2xl">
-              Six cinematic marketing compositions showcasing how NeuralVirality predicts viral potential before you publish.
+              Six cinematic marketing compositions showcasing how NeuralViral predicts viral potential before you publish.
             </p>
           </motion.div>
         </div>

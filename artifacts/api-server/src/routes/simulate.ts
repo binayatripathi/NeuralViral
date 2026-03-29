@@ -400,15 +400,16 @@ async function runSimulationPipeline(
     const contentUrl = upload?.url ?? null;
 
     // Pipeline routing (strict priority order — no silent fallback in production):
-    //   1. MODAL_TOKEN_ID set AND not a demo simulation → Modal GPU (TRIBE v2 + MiroFish + AutoResearch)
+    //   1. MODAL_TOKEN_ID set AND TRIBE_ENDPOINT_URL configured AND not a demo → Modal GPU
     //   2. AI_INTEGRATIONS_DEV=true → LLM approximation (dev/staging only, explicit opt-in)
     //   3. isDemo OR DEMO_MODE=true → demo data (explicit opt-in; demo sims never enter GPU/LLM paths)
     //   4. none configured → hard failure
     //
     // Demo simulations are always routed to the demo path regardless of MODAL_TOKEN_ID — this
     // prevents unauthenticated/anonymous users from triggering expensive GPU workloads.
+    // TRIBE_ENDPOINT_URL must also be set; MODAL_TOKEN_ID alone is not enough (endpoints need deployment).
 
-    if (process.env.MODAL_TOKEN_ID && upload && !isDemo) {
+    if (process.env.MODAL_TOKEN_ID && process.env.TRIBE_ENDPOINT_URL && upload && !isDemo) {
       await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
       await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
       await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
