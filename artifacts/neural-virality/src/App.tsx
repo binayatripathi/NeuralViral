@@ -11,6 +11,7 @@ import Simulate from "@/pages/Simulate";
 import Result from "@/pages/Result";
 import Pricing from "@/pages/Pricing";
 import Settings from "@/pages/Settings";
+import Videos from "@/pages/Videos";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -31,6 +32,7 @@ function Router() {
         <Route path="/results/:id" component={Result} />
         <Route path="/pricing" component={Pricing} />
         <Route path="/settings" component={Settings} />
+        <Route path="/videos" component={Videos} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>

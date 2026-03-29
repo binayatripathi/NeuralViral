@@ -58,6 +58,12 @@ scripts/              — One-off scripts (seed data, etc.)
 | GET | /api/simulations/:id | Get simulation details + result |
 | GET | /api/simulations/:id/status | Poll simulation status |
 | GET | /api/usage | Get user's monthly usage |
+| GET | /api/videos | List all marketing videos (public) |
+| GET | /api/videos/:id | Get single marketing video |
+| POST | /api/videos/render | Trigger Remotion server-side render for a composition |
+| POST | /api/storage/uploads/request-url | Request presigned URL for file upload |
+| GET | /api/storage/objects/* | Serve uploaded object entities |
+| GET | /api/storage/public-objects/* | Serve public assets (unconditional) |
 | GET | /api/stripe/publishable-key | Get Stripe publishable key |
 | GET | /api/stripe/products-with-prices | List Stripe products |
 | POST | /api/stripe/checkout | Create checkout session |
@@ -94,6 +100,7 @@ Without it (development), deterministic demo results are returned.
 - **postiz_connections** — Per-user Postiz API key + cached channel list
 - **published_variants** — Published content variants with Postiz post ID + frozen predicted metrics + real engagement data
 - **user_calibration** — Per-user calibration profile (aggregated delta history for predicted vs actual metrics)
+- **marketing_videos** — NeuralVirality promo video metadata (title, description, aesthetic, video_url, thumbnail_url, duration_seconds, rendered_at)
 - Plus stripe-replit-sync managed tables (stripe_*)
 
 ## Social Publishing & Calibration (Task 5)
@@ -104,6 +111,22 @@ Without it (development), deterministic demo results are returned.
 - **Polling**: Background job (every 15 min) queries Postiz for real engagement analytics (impressions, shares, CTR, reach) for all published posts.
 - **Real-World Performance**: When real data is available, a "Real-World Performance" section appears on each published variant card showing side-by-side predicted vs actual metrics with color-coded deltas and plain-language verdicts.
 - **Calibration**: After real data arrives, a per-user calibration profile is built from all published simulations. New simulations apply the calibration offsets to displayed scores. A "Calibration Confidence" badge shows how many real campaigns back the adjustment.
+
+## Video Gallery
+
+The `/videos` page shows 6 NeuralVirality marketing video compositions:
+1. **Cortical Pulse** — Dark cinematic brain-scan aesthetic
+2. **Swarm Intelligence** — Abstract particle/swarm motion, 500+ AI personas
+3. **Creator Hook** — Fast-paced TikTok-energy creator aesthetic
+4. **Agency Pitch** — Clean data-forward agency/brand aesthetic
+5. **Score Reveal** — Cinematic product demo with virality score counter
+6. **Mind Science** — Editorial brain-science explainer
+
+Each composition is a live React+Framer Motion animation embedded as a video card thumbnail. The full-screen player modal supports play/pause, seek, rewind 10s, forward 10s, replay, and download (when MP4 is available).
+
+Server-side rendering via `POST /api/videos/render` uses `@remotion/renderer` to render MP4s when Chromium+ffmpeg are available, uploading results to Replit Object Storage.
+
+Object storage is provisioned (DEFAULT_OBJECT_STORAGE_BUCKET_ID set). Files served via `/api/storage/objects/*`.
 
 ## Auth Flow
 

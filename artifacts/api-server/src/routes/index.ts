@@ -3,6 +3,8 @@ import { authRouter } from "./auth";
 import { stripeRouter } from "./stripe";
 import { simulateRouter } from "./simulate";
 import { postizRouter, pollPublishedPosts } from "./postiz";
+import { videosRouter } from "./videos";
+import storageRouter from "./storage";
 import { db, simulationsTable, uploadsTable, type Simulation } from "@workspace/db";
 import { eq, or } from "drizzle-orm";
 
@@ -34,6 +36,12 @@ router.use("/", simulateRouter);
 
 // Postiz publishing routes
 router.use("/", postizRouter);
+
+// Videos routes (list, render marketing videos)
+router.use("/", videosRouter);
+
+// Object storage routes (upload URL, serve objects)
+router.use("/", storageRouter);
 
 // GET /api/results/:id — result endpoint supporting:
 //   1. Owner access (authenticated user owns the simulation)

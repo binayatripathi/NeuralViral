@@ -1,7 +1,7 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
-import { Activity, Settings, LogOut, Sparkles, CreditCard } from "lucide-react";
+import { Brain, Activity, Settings, LogOut, Sparkles, CreditCard, Film } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
@@ -14,8 +14,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const navLinks = isAuthenticated ? [
     { href: "/dashboard", label: "Dashboard", icon: Activity },
     { href: "/simulate", label: "Simulate", icon: Sparkles },
+    { href: "/videos", label: "Videos", icon: Film },
     { href: "/settings", label: "Settings", icon: Settings },
   ] : [
+    { href: "/videos", label: "Videos", icon: Film },
     { href: "/pricing", label: "Pricing", icon: CreditCard },
   ];
 

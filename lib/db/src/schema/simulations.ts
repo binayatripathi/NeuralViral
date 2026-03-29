@@ -125,3 +125,19 @@ export const userCalibrationTable = pgTable("user_calibration", {
 
 export type UserCalibration = typeof userCalibrationTable.$inferSelect;
 export type InsertUserCalibration = typeof userCalibrationTable.$inferInsert;
+
+// Marketing videos table — stores metadata for rendered NeuralVirality promo MP4s
+export const marketingVideosTable = pgTable("marketing_videos", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: varchar("title").notNull(),
+  description: text("description"),
+  aesthetic: varchar("aesthetic").notNull(),
+  videoUrl: text("video_url"),
+  thumbnailUrl: text("thumbnail_url"),
+  durationSeconds: integer("duration_seconds").notNull().default(30),
+  renderedAt: timestamp("rendered_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type MarketingVideo = typeof marketingVideosTable.$inferSelect;
+export type InsertMarketingVideo = typeof marketingVideosTable.$inferInsert;
