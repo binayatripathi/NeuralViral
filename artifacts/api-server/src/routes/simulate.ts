@@ -16,8 +16,6 @@ import {
 
 export const simulateRouter = Router();
 
-const FREE_LIMIT = 5;
-
 // Multer setup — store in /tmp/uploads
 const uploadDir = "/tmp/neural-virality-uploads";
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
@@ -137,10 +135,7 @@ async function checkAndIncrementUsage(userId: string): Promise<{ allowed: boolea
     return { allowed: true };
   }
 
-  if (currentUsed >= FREE_LIMIT) {
-    return { allowed: false, reason: "Monthly limit reached" };
-  }
-
+  // No limit enforced for free users — always allowed.
   await db
     .update(usersTable)
     .set({ simulationsUsedThisMonth: currentUsed + 1 })
@@ -339,7 +334,7 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
   if (!req.isAuthenticated()) {
     res.json({
       used: 0,
-      limit: FREE_LIMIT,
+      limit: null,
       tier: "free",
       resetDate: new Date(
         new Date().getFullYear(),
@@ -358,8 +353,8 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
 
     const tier = (user?.tier ?? "free") as "free" | "pro";
     const used = user?.simulationsUsedThisMonth ?? 0;
-    // Pro tier is truly unlimited — return null limit, not an arbitrary high number.
-    const limit: number | null = tier === "pro" ? null : FREE_LIMIT;
+    // No enforced limit for any tier — return null limit.
+    const limit: number | null = null;
 
     const now = new Date();
     const resetDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
