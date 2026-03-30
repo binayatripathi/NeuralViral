@@ -2,6 +2,7 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { getStripeSecretKey } from "./stripeClient";
 import { runMigrations } from "stripe-replit-sync";
+import { seedAndRenderVideos } from "./lib/videoSeed";
 
 // Validate TRIBE_ENDPOINT_URL points to the live app (neuralviral-tribe), not the stale one.
 const tribeUrl = process.env.TRIBE_ENDPOINT_URL;
@@ -54,4 +55,9 @@ app.listen(port, (err) => {
   }
 
   logger.info({ port }, "Server listening");
+
+  // Background: seed video rows + render two MP4s after server is up
+  seedAndRenderVideos().catch((err) => {
+    logger.error({ err }, "seedAndRenderVideos encountered an unhandled error");
+  });
 });

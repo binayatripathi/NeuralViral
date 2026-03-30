@@ -12,6 +12,7 @@
   "dependencies": {
     "@google-cloud/storage": "^7.19.0",
     "@postiz/node": "^1.0.8",
+    "@remotion/bundler": "4.0.441",
     "@remotion/renderer": "^4.0.441",
     "@types/multer": "^2.1.0",
     "@workspace/api-zod": "workspace:*",
