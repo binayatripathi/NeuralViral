@@ -12,6 +12,7 @@ interface MarketingVideo {
   title: string;
   description: string | null;
   aesthetic: string;
+  category: string | null;
   videoUrl: string | null;
   thumbnailUrl: string | null;
   durationSeconds: number;
@@ -25,6 +26,9 @@ const AESTHETIC_GRADIENTS: Record<string, string> = {
   "corporate": "from-slate-900 via-blue-950 to-slate-900",
   "motion-graphic": "from-emerald-950 via-slate-900 to-teal-950",
   "explainer": "from-slate-900 via-amber-950 to-slate-900",
+  "promo-score": "from-slate-950 via-cyan-950 to-black",
+  "promo-swarm": "from-black via-violet-950 to-slate-950",
+  "promo-creator": "from-slate-950 via-indigo-950 to-cyan-950",
 };
 
 const AESTHETIC_ACCENT: Record<string, string> = {
@@ -34,6 +38,9 @@ const AESTHETIC_ACCENT: Record<string, string> = {
   "corporate": "#3b82f6",
   "motion-graphic": "#10b981",
   "explainer": "#f59e0b",
+  "promo-score": "#00d4ff",
+  "promo-swarm": "#a855f7",
+  "promo-creator": "#06b6d4",
 };
 
 const AESTHETIC_LABELS: Record<string, string> = {
@@ -43,6 +50,9 @@ const AESTHETIC_LABELS: Record<string, string> = {
   "corporate": "Corporate",
   "motion-graphic": "Motion Graphic",
   "explainer": "Explainer",
+  "promo-score": "Score Reveal",
+  "promo-swarm": "AI Swarm",
+  "promo-creator": "Creator Story",
 };
 
 const AESTHETIC_COMPONENTS: Record<string, React.ComponentType> = {
@@ -342,6 +352,7 @@ function VideoPlayerModal({
 function VideoCard({ video, onClick }: { video: MarketingVideo; onClick: () => void }) {
   const accent = AESTHETIC_ACCENT[video.aesthetic] ?? "#6366f1";
   const isRendered = Boolean(video.videoUrl);
+  const isPromo = video.category === "promo";
 
   return (
     <motion.button
@@ -372,6 +383,14 @@ function VideoCard({ video, onClick }: { video: MarketingVideo; onClick: () => v
           </motion.div>
         </div>
 
+        <div className="absolute top-2 left-2">
+          {isPromo && (
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-gradient-to-r from-cyan-500 to-purple-500 text-white shadow-lg">
+              Promo
+            </span>
+          )}
+        </div>
+
         <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
           <span className="text-xs text-white/70 bg-black/60 backdrop-blur-sm px-2 py-0.5 rounded-full tabular-nums">
             {formatDuration(video.durationSeconds)}
@@ -389,6 +408,11 @@ function VideoCard({ video, onClick }: { video: MarketingVideo; onClick: () => v
           <h3 className="font-semibold text-white text-sm group-hover:text-white transition-colors leading-tight">
             {video.title}
           </h3>
+          {isPromo && (
+            <span className="shrink-0 text-xs font-bold px-2 py-0.5 rounded-full bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border border-cyan-500/30 text-cyan-400">
+              Promo
+            </span>
+          )}
         </div>
         <span
           className="inline-block mt-1.5 text-xs px-2 py-0.5 rounded-full font-medium"
@@ -404,8 +428,11 @@ function VideoCard({ video, onClick }: { video: MarketingVideo; onClick: () => v
   );
 }
 
+type FilterTab = "all" | "promo" | "general";
+
 export default function Videos() {
   const [selectedVideo, setSelectedVideo] = useState<MarketingVideo | null>(null);
+  const [activeFilter, setActiveFilter] = useState<FilterTab>("all");
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["marketing-videos"],
@@ -417,12 +444,25 @@ export default function Videos() {
   });
 
   const videos = data?.videos ?? [];
+  const hasPromo = videos.some((v) => v.category === "promo");
+
+  const filteredVideos = videos.filter((v) => {
+    if (activeFilter === "promo") return v.category === "promo";
+    if (activeFilter === "general") return v.category !== "promo";
+    return true;
+  });
+
+  const filterTabs: Array<{ id: FilterTab; label: string; count: number }> = [
+    { id: "all", label: "All Videos", count: videos.length },
+    { id: "promo", label: "Promotional", count: videos.filter((v) => v.category === "promo").length },
+    { id: "general", label: "Showcase", count: videos.filter((v) => v.category !== "promo").length },
+  ];
 
   return (
     <>
       <PageMeta
         title="Marketing Videos"
-        description="Watch six cinematic AI-generated marketing videos showcasing how NeuralViral predicts viral potential before you publish. Each video uses a unique aesthetic: neuroscience, data visualization, creator, corporate, motion graphic, and explainer."
+        description="Watch cinematic AI-generated marketing videos showcasing how NeuralViral predicts viral potential before you publish. Includes 3 Veo 3-generated promotional ads."
         canonicalPath="/videos"
       />
       <JsonLd data={videosPageSchema} />
@@ -434,7 +474,7 @@ export default function Videos() {
         </div>
 
         <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-24">
-          <div className="mb-12">
+          <div className="mb-10">
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
@@ -448,11 +488,42 @@ export default function Videos() {
                 NeuralViral in Motion
               </h1>
               <p className="text-muted-foreground text-lg max-w-2xl">
-                Six cinematic marketing compositions showcasing how NeuralViral predicts viral potential before you
-                publish.
+                Cinematic marketing compositions and Veo 3-generated promotional ads showcasing how NeuralViral predicts viral potential before you publish.
               </p>
             </motion.div>
           </div>
+
+          {hasPromo && (
+            <motion.div
+              className="flex items-center gap-2 mb-8"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4, delay: 0.1 }}
+            >
+              {filterTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveFilter(tab.id)}
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium transition-all ${
+                    activeFilter === tab.id
+                      ? tab.id === "promo"
+                        ? "bg-gradient-to-r from-cyan-500 to-purple-500 text-white shadow-lg shadow-cyan-500/20"
+                        : "bg-white/15 text-white border border-white/20"
+                      : "text-white/50 hover:text-white/80 hover:bg-white/5 border border-transparent"
+                  }`}
+                >
+                  {tab.label}
+                  {tab.count > 0 && (
+                    <span className={`text-xs px-1.5 py-0.5 rounded-full ${
+                      activeFilter === tab.id ? "bg-white/20" : "bg-white/10"
+                    }`}>
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </motion.div>
+          )}
 
           {isLoading && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -479,6 +550,7 @@ export default function Videos() {
 
           {!isLoading && !isError && (
             <motion.div
+              key={activeFilter}
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
               initial="hidden"
               animate="visible"
@@ -487,7 +559,7 @@ export default function Videos() {
                 visible: { transition: { staggerChildren: 0.08 } },
               }}
             >
-              {videos.map((video) => (
+              {filteredVideos.map((video) => (
                 <motion.div
                   key={video.id}
                   variants={{
@@ -499,6 +571,14 @@ export default function Videos() {
                 </motion.div>
               ))}
             </motion.div>
+          )}
+
+          {!isLoading && filteredVideos.length === 0 && videos.length > 0 && (
+            <div className="text-center py-24">
+              <Film className="w-12 h-12 text-white/20 mx-auto mb-4" />
+              <h3 className="text-lg font-semibold text-white/60">No videos in this category</h3>
+              <p className="text-white/40 text-sm mt-2">Try a different filter above.</p>
+            </div>
           )}
 
           {!isLoading && videos.length === 0 && (

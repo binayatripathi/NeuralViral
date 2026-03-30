@@ -165,6 +165,7 @@ export const marketingVideosTable = pgTable("marketing_videos", {
   title: varchar("title").notNull(),
   description: text("description"),
   aesthetic: varchar("aesthetic").notNull(),
+  category: varchar("category").default("general"), // general | promo
   videoUrl: text("video_url"),
   thumbnailUrl: text("thumbnail_url"),
   durationSeconds: integer("duration_seconds").notNull().default(30),
