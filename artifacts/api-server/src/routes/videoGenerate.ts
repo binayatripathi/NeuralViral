@@ -357,10 +357,22 @@ async function generateVeo3Video(
         return { videoUrl: null, error: "Veo 3 sample contains no video object" };
       }
 
-      // GCS URI (Vertex AI path) — we can't serve this directly
+      // Files API URI — download the video buffer using the API key
       if (video.uri && !video.videoBytes) {
-        console.warn("[VideoGenerate] Veo 3 returned GCS URI instead of bytes:", video.uri);
-        return { videoUrl: null, error: "Veo 3 returned a GCS URI (not accessible). Use the Google AI Studio model for base64 bytes." };
+        console.log("[VideoGenerate] Veo 3 returned Files API URI, downloading video:", video.uri);
+        const downloadUrl = video.uri.includes("?") ? `${video.uri}&key=${apiKey}` : `${video.uri}?key=${apiKey}`;
+        const downloadResp = await fetch(downloadUrl, { signal: AbortSignal.timeout(120_000) });
+        if (!downloadResp.ok) {
+          const errText = await downloadResp.text();
+          console.error("[VideoGenerate] Failed to download video from Files API URI:", downloadResp.status, errText.slice(0, 200));
+          return { videoUrl: null, error: `Failed to download Veo 3 video from Files API: ${downloadResp.status}` };
+        }
+        const arrayBuffer = await downloadResp.arrayBuffer();
+        const videoBuffer = Buffer.from(arrayBuffer);
+        console.log(`[VideoGenerate] Downloaded video from URI (${(videoBuffer.length / 1024 / 1024).toFixed(1)} MB), uploading...`);
+        const videoUrl = await uploadVideoToStorage(variantId, videoBuffer);
+        console.log(`[VideoGenerate] Video uploaded and signed URL generated for variant ${variantId}`);
+        return { videoUrl, error: null };
       }
 
       if (!video.videoBytes) {
