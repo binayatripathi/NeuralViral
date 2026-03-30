@@ -28,7 +28,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { VideoGeneratorPanel, VideoLightbox } from "@/components/VideoGeneratorPanel";
-import { MiroFishTank } from "@/components/MiroFishTank";
+import { AgentSwarmGrid } from "@/components/AgentSwarmGrid";
+import { SwarmSummaryPanel, extractAgentInsights } from "@/components/SwarmSummaryPanel";
 import { ReactionBreakdownPanel, AudienceReactionsInline } from "@/components/ReactionBreakdownPanel";
 import type { ReactionType } from "@/components/ReactionBreakdownPanel";
 
@@ -772,14 +773,14 @@ export default function Result() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Users className="w-5 h-5 text-accent" />
-              MiroFish Swarm Aquarium
+              MiroFish Swarm
             </CardTitle>
             <CardDescription>
-              Simulating 20 AI personas — watch them enter the tank as each agent is resolved…
+              20 AI personas — see how each reacted
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <MiroFishTank
+            <AgentSwarmGrid
               personas={PLACEHOLDER_PERSONAS}
               visibleCount={visibleFishCount}
               isLoading={true}
@@ -1202,24 +1203,31 @@ export default function Result() {
             </Card>
           </motion.div>
 
-          {/* MiroFish Aquarium */}
+          {/* MiroFish Swarm Agent Grid */}
           <motion.div variants={itemVariants}>
             <Card className="border-white/10 bg-white/5">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <Users className="w-5 h-5 text-accent" />
-                  MiroFish Swarm Aquarium
+                  MiroFish Swarm
                 </CardTitle>
                 <CardDescription>
-                  20 AI personas swimming in real-time — hover a fish to see their reaction. Fish size = share probability.
+                  20 AI personas — see how each reacted
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
-                <MiroFishTank
+                <AgentSwarmGrid
                   personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
                   visibleCount={visibleFishCount}
                   isLoading={visibleFishCount < res.swarmPersonas.length}
                 />
+
+                {/* Swarm Summary Panel — appears after all 20 agents revealed */}
+                {visibleFishCount >= 20 && res.swarmPersonas.length > 0 && (
+                  <SwarmSummaryPanel
+                    personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
+                  />
+                )}
 
                 {/* Reaction Breakdown */}
                 {res.reactionBreakdown && visibleFishCount > 0 && (
@@ -1285,6 +1293,9 @@ export default function Result() {
                   {(localVariants ?? res.contentVariants).map((variant, i) => {
                     const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
                     const scoreDelta = variant.scoreDelta;
+                    const agentInsights = res.swarmPersonas?.length
+                      ? extractAgentInsights(res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>)
+                      : null;
                     return (
                       <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
                         <div className="absolute top-4 right-4 flex flex-col items-end gap-1">
@@ -1307,6 +1318,40 @@ export default function Result() {
                             </li>
                           ))}
                         </ul>
+
+                        {/* Agent Insights — grounded in actual swarm data */}
+                        {agentInsights && (agentInsights.commentQuotes.length > 0 || agentInsights.intentPersonas.length > 0 || agentInsights.questionPersonas.length > 0) && (
+                          <div className="mt-4 pt-4 border-t border-white/8 rounded-xl bg-white/3 p-3 space-y-2">
+                            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+                              <Users className="w-3 h-3" />
+                              Agent Insights
+                            </p>
+                            <div className="space-y-1.5">
+                              {agentInsights.intentPersonas.length > 0 && (
+                                <p className="text-xs text-yellow-300">
+                                  💰 {agentInsights.intentPersonas.length} agent{agentInsights.intentPersonas.length !== 1 ? "s" : ""} signalled purchase intent
+                                  {agentInsights.intentPersonas.length <= 2 ? ` — ${agentInsights.intentPersonas.join(", ")}` : ` — ${agentInsights.intentPersonas.slice(0, 2).join(", ")} +${agentInsights.intentPersonas.length - 2} more`}
+                                  {agentInsights.intentPersonas.length >= 2 ? " — add a CTA" : ""}
+                                </p>
+                              )}
+                              {agentInsights.questionPersonas.length > 0 && (
+                                <p className="text-xs text-sky-300">
+                                  ❓ {agentInsights.questionPersonas.length} agent{agentInsights.questionPersonas.length !== 1 ? "s" : ""} asked questions — consider addressing in captions
+                                </p>
+                              )}
+                              {agentInsights.commentQuotes.slice(0, 2).map((q, qi) => (
+                                <p key={qi} className="text-xs text-gray-400 italic">
+                                  💬 <span className="text-white not-italic font-medium">{q.name}</span> said: "{q.reaction.length > 80 ? q.reaction.slice(0, 80) + "…" : q.reaction}"
+                                </p>
+                              ))}
+                              {agentInsights.angerPersonas.length > 0 && (
+                                <p className="text-xs text-red-400">
+                                  😡 {agentInsights.angerPersonas.length} negative reaction{agentInsights.angerPersonas.length !== 1 ? "s" : ""} — review tone and messaging
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        )}
 
                         {/* Generate 3 Videos (Pro feature) */}
                         {isAuthenticated && params.id && (
