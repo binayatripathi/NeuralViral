@@ -204,6 +204,8 @@ function PublisherPanel({
   onClose: () => void;
   onPublished: () => void;
 }) {
+  const DEFAULT_CHANNEL_ID = "cmlw3o84j00wyny0yce3orab7";
+
   const [content, setContent] = useState(
     `${variant.description}\n\n${variant.improvements.slice(0, 2).join(" | ")}`,
   );
@@ -216,6 +218,15 @@ function PublisherPanel({
     queryKey: ["postiz-connection"],
     queryFn: fetchPostizConnection,
   });
+
+  useEffect(() => {
+    if (postizConn?.channels?.length && selectedChannels.length === 0) {
+      const hasDefault = postizConn.channels.some((ch) => ch.id === DEFAULT_CHANNEL_ID);
+      if (hasDefault) {
+        setSelectedChannels([DEFAULT_CHANNEL_ID]);
+      }
+    }
+  }, [postizConn]);
 
   const publishMutation = useMutation({
     mutationFn: publishVariant,

@@ -18,7 +18,7 @@ async function postizFetch(apiKey: string, path: string, options: RequestInit = 
   const response = await fetch(`${POSTIZ_BASE_URL}${path}`, {
     ...options,
     headers: {
-      "Authorization": `Bearer ${apiKey}`,
+      "Authorization": apiKey,
       "Content-Type": "application/json",
       ...(options.headers ?? {}),
     },
@@ -33,9 +33,10 @@ async function postizFetch(apiKey: string, path: string, options: RequestInit = 
   }
 
   if (!response.ok) {
+    console.error(`[Postiz] ${options.method ?? "GET"} ${path} → ${response.status}`, JSON.stringify(body));
     const msg = body && typeof body === "object" && "message" in (body as object)
       ? (body as { message: string }).message
-      : `Postiz API error ${response.status}`;
+      : `Postiz API error ${response.status}: ${typeof body === "string" ? body : JSON.stringify(body)}`;
     throw new Error(String(msg));
   }
 
@@ -216,6 +217,19 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
     const postDate = scheduledAt ? new Date(scheduledAt).toISOString() : new Date().toISOString();
     const postType = scheduledAt ? "schedule" : "now";
 
+    // Build a lookup map from channel ID → type using stored channel metadata
+    const storedChannels = (conn.channelsJson as PostizChannel[] | null) ?? [];
+    const channelTypeMap = new Map<string, string>(
+      storedChannels.map((ch) => [ch.id, ch.type]),
+    );
+
+    // Validate all requested channels have a known type
+    const missingType = channelIds.find((id) => !channelTypeMap.has(id));
+    if (missingType) {
+      res.status(400).json({ error: `Channel ${missingType} not found in stored channel metadata. Please reconnect your Postiz account in Settings.` });
+      return;
+    }
+
     const postPayload = {
       type: postType,
       shortLink: false,
@@ -225,7 +239,7 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
         integration: { id: channelId },
         value: [{ content, id: crypto.randomUUID(), image: [] }],
         group: crypto.randomUUID(),
-        settings: { __type: "facebook" },
+        settings: { __type: channelTypeMap.get(channelId) as string },
       })),
     };
 
