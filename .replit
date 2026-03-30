@@ -94,7 +94,10 @@ packages = ["psmisc"]
 
 [userenv.shared]
 NEO4J_USERNAME = "neo4j"
-TRIBE_ENDPOINT_URL = "https://binayatripathi--neuralvirality-tribe-predict.modal.run"
-MIROFISH_ENDPOINT_URL = "https://binayatripathi--neuralvirality-mirofish-simulate.modal.run"
-AUTORESEARCH_ENDPOINT_URL = "https://binayatripathi--neuralvirality-autoresearch-optimize.modal.run"
 DEMO_MODE = "false"
+TRIBE_ENDPOINT_URL = "https://binayatripathi--neuralviral-tribe-predict.modal.run"
+MIROFISH_ENDPOINT_URL = "https://binayatripathi--neuralviral-mirofish-simulate.modal.run"
+AUTORESEARCH_ENDPOINT_URL = "https://binayatripathi--neuralviral-autoresearch-optimize.modal.run"
+TRIBE_HEALTH_URL = "https://binayatripathi--neuralviral-tribe-health.modal.run"
+MIROFISH_HEALTH_URL = "https://binayatripathi--neuralviral-mirofish-health.modal.run"
+AUTORESEARCH_HEALTH_URL = "https://binayatripathi--neuralviral-autoresearch-health.modal.run"
