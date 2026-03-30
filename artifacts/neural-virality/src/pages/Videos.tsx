@@ -17,39 +17,66 @@ interface MarketingVideo {
 }
 
 const AESTHETIC_GRADIENTS: Record<string, string> = {
-  "cinematic-dark": "from-slate-900 via-indigo-950 to-black",
-  "abstract-technical": "from-violet-950 via-slate-900 to-cyan-950",
-  "kinetic-creator": "from-pink-950 via-orange-950 to-slate-900",
-  "data-forward": "from-slate-900 via-blue-950 to-slate-900",
-  "product-demo": "from-emerald-950 via-slate-900 to-teal-950",
-  "editorial-scientific": "from-slate-900 via-amber-950 to-slate-900",
+  "neuroscience": "from-slate-900 via-indigo-950 to-black",
+  "data-viz": "from-violet-950 via-slate-900 to-cyan-950",
+  "creator": "from-pink-950 via-orange-950 to-slate-900",
+  "corporate": "from-slate-900 via-blue-950 to-slate-900",
+  "motion-graphic": "from-emerald-950 via-slate-900 to-teal-950",
+  "explainer": "from-slate-900 via-amber-950 to-slate-900",
 };
 
 const AESTHETIC_ACCENT: Record<string, string> = {
-  "cinematic-dark": "#6366f1",
-  "abstract-technical": "#8b5cf6",
-  "kinetic-creator": "#f43f5e",
-  "data-forward": "#3b82f6",
-  "product-demo": "#10b981",
-  "editorial-scientific": "#f59e0b",
+  "neuroscience": "#6366f1",
+  "data-viz": "#8b5cf6",
+  "creator": "#f43f5e",
+  "corporate": "#3b82f6",
+  "motion-graphic": "#10b981",
+  "explainer": "#f59e0b",
 };
 
 const AESTHETIC_LABELS: Record<string, string> = {
-  "cinematic-dark": "Cinematic Dark",
-  "abstract-technical": "Abstract Technical",
-  "kinetic-creator": "Kinetic Creator",
-  "data-forward": "Data Forward",
-  "product-demo": "Product Demo",
-  "editorial-scientific": "Editorial Scientific",
+  "neuroscience": "Neuroscience",
+  "data-viz": "Data Viz",
+  "creator": "Creator",
+  "corporate": "Corporate",
+  "motion-graphic": "Motion Graphic",
+  "explainer": "Explainer",
 };
 
+const AESTHETIC_COMPONENTS: Record<string, React.ComponentType> = {
+  "neuroscience": CorticalPulse,
+  "data-viz": SwarmIntelligence,
+  "creator": CreatorHook,
+  "corporate": AgencyPitch,
+  "motion-graphic": ScoreReveal,
+  "explainer": MindScience,
+};
+
+function AestheticAnimation({ aesthetic, className }: { aesthetic: string; className?: string }) {
+  const Component = AESTHETIC_COMPONENTS[aesthetic];
+  const accent = AESTHETIC_ACCENT[aesthetic] ?? "#6366f1";
+  const gradient = AESTHETIC_GRADIENTS[aesthetic] ?? "from-slate-900 to-black";
+  if (!Component) {
+    return (
+      <div className={`${className ?? ""} bg-gradient-to-br ${gradient} flex items-center justify-center`}>
+        <motion.div
+          className="w-16 h-16 rounded-full border border-white/20 flex items-center justify-center"
+          style={{ background: `${accent}20` }}
+          animate={{ scale: [1, 1.05, 1], opacity: [0.5, 1, 0.5] }}
+          transition={{ duration: 2, repeat: Infinity }}
+        >
+          <Film className="w-7 h-7" style={{ color: accent, opacity: 0.6 }} />
+        </motion.div>
+      </div>
+    );
+  }
+  return <div className={className}><Component /></div>;
+}
+
 function VideoCardThumbnail({ video }: { video: MarketingVideo }) {
-  if (video.aesthetic === "cinematic-dark") return <div className="w-full h-full pointer-events-none text-[8px] md:text-xs"><CorticalPulse /></div>;
-  if (video.aesthetic === "abstract-technical") return <div className="w-full h-full pointer-events-none text-[8px] md:text-xs"><SwarmIntelligence /></div>;
-  if (video.aesthetic === "kinetic-creator") return <div className="w-full h-full pointer-events-none text-[8px] md:text-xs"><CreatorHook /></div>;
-  if (video.aesthetic === "data-forward") return <div className="w-full h-full pointer-events-none text-[8px] md:text-xs"><AgencyPitch /></div>;
-  if (video.aesthetic === "product-demo") return <div className="w-full h-full pointer-events-none text-[8px] md:text-xs"><ScoreReveal /></div>;
-  if (video.aesthetic === "editorial-scientific") return <div className="w-full h-full pointer-events-none text-[8px] md:text-xs"><MindScience /></div>;
+  if (AESTHETIC_COMPONENTS[video.aesthetic]) {
+    return <AestheticAnimation aesthetic={video.aesthetic} className="w-full h-full pointer-events-none text-[8px] md:text-xs" />;
+  }
 
   const gradient = AESTHETIC_GRADIENTS[video.aesthetic] ?? "from-slate-900 to-black";
   const accent = AESTHETIC_ACCENT[video.aesthetic] ?? "#6366f1";
@@ -200,20 +227,7 @@ function VideoPlayerModal({
               playsInline
             />
           ) : (
-            <div className={`w-full h-full bg-gradient-to-br ${gradient} flex flex-col items-center justify-center gap-4`}>
-              <motion.div
-                className="w-24 h-24 rounded-full flex items-center justify-center border-2 border-white/20"
-                style={{ background: `${accent}20` }}
-                animate={{ scale: [1, 1.05, 1], opacity: [0.6, 1, 0.6] }}
-                transition={{ duration: 2, repeat: Infinity }}
-              >
-                <Film className="w-10 h-10 text-white/40" />
-              </motion.div>
-              <div className="text-center">
-                <p className="text-white/60 text-sm font-medium">Video not yet rendered</p>
-                <p className="text-white/40 text-xs mt-1">Use the render API to generate this video</p>
-              </div>
-            </div>
+            <AestheticAnimation aesthetic={video.aesthetic} className="w-full h-full" />
           )}
         </div>
 
