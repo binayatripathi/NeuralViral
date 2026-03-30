@@ -10,8 +10,11 @@ import {
   runTribeStage,
   runMiroFishStage,
   runAutoResearchStage,
+  runContentSummaryStage,
+  deterministicContentSummaryFallback,
   type TribeOutput,
   type MiroFishOutput,
+  type ContentSummary,
 } from "../lib/ai-virality-analysis";
 
 export const simulateRouter = Router();
@@ -151,6 +154,7 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       uploadId?: string;
       isDemo?: boolean;
       demo?: boolean;
+      goal?: "virality" | "ctr" | "recall";
     };
     const uploadId = body.uploadId ?? "";
 
@@ -228,7 +232,8 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       });
     }
 
-    runSimulationPipeline(simulation.id, resolvedUploadId).catch((err) => {
+    const goal = (["virality", "ctr", "recall"].includes(body.goal ?? "")) ? (body.goal as OptimizationGoal) : "virality";
+    runSimulationPipeline(simulation.id, resolvedUploadId, goal).catch((err) => {
       console.error(`Simulation ${simulation.id} pipeline error:`, err);
     });
 
@@ -366,6 +371,113 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
   }
 });
 
+// ─── Shared result enrichment ────────────────────────────────────────────────
+// The goal parameter lets the sort prioritize virality (NVS delta), CTR impact, or recall impact.
+// Brain-region weighting: CTR favors reward+attention regions; recall favors memory+emotional.
+const REGION_CTR_WEIGHTS: Record<string, number> = {
+  "Nucleus Accumbens": 1.4,
+  "Prefrontal Cortex": 1.2,
+  "Amygdala": 1.0,
+  "V1/V2 Visual": 0.9,
+  "Fusiform Gyrus": 0.8,
+  "Hippocampus": 0.6,
+  "Superior Temporal": 0.7,
+  "Insula": 0.8,
+};
+const REGION_RECALL_WEIGHTS: Record<string, number> = {
+  "Hippocampus": 1.5,
+  "Amygdala": 1.3,
+  "Insula": 1.1,
+  "Prefrontal Cortex": 1.0,
+  "Fusiform Gyrus": 0.9,
+  "Superior Temporal": 0.8,
+  "Nucleus Accumbens": 0.7,
+  "V1/V2 Visual": 0.6,
+};
+
+type OptimizationGoal = "virality" | "ctr" | "recall";
+
+function enrichAndSortVariants(
+  variants: Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number }>,
+  baseScore: number,
+  brainRegions: Array<{ name: string; score: number; category: string }> = [],
+  goal: OptimizationGoal = "virality",
+): Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta: number }> {
+  // Identify the lowest-scoring regions by goal category
+  const lowRegionsByGoal = brainRegions
+    .filter((r) => r.score < 60)
+    .sort((a, b) => a.score - b.score)
+    .map((r) => r.name.toLowerCase());
+
+  const enriched = variants.map((v) => {
+    const rawDelta = Math.round(Math.max(0, v.score - baseScore));
+    let goalWeight = 1.0;
+
+    if (goal === "ctr") {
+      // Check if this variant's description/improvements mention CTR-relevant regions
+      const text = (v.description + " " + v.improvements.join(" ")).toLowerCase();
+      const mentionsCtrRegion = Object.keys(REGION_CTR_WEIGHTS).some(
+        (r) => text.includes(r.toLowerCase()),
+      );
+      goalWeight = mentionsCtrRegion ? 1.3 : 1.0;
+      // Bonus if targeting low-scoring CTR regions
+      const targetsLow = lowRegionsByGoal.some((r) =>
+        Object.keys(REGION_CTR_WEIGHTS).map((k) => k.toLowerCase()).includes(r) && text.includes(r),
+      );
+      if (targetsLow) goalWeight += 0.2;
+    } else if (goal === "recall") {
+      const text = (v.description + " " + v.improvements.join(" ")).toLowerCase();
+      const mentionsRecallRegion = Object.keys(REGION_RECALL_WEIGHTS).some(
+        (r) => text.includes(r.toLowerCase()),
+      );
+      goalWeight = mentionsRecallRegion ? 1.3 : 1.0;
+      const targetsLow = lowRegionsByGoal.some((r) =>
+        Object.keys(REGION_RECALL_WEIGHTS).map((k) => k.toLowerCase()).includes(r) && text.includes(r),
+      );
+      if (targetsLow) goalWeight += 0.2;
+    }
+
+    return { ...v, scoreDelta: rawDelta, _sortKey: rawDelta * goalWeight };
+  });
+
+  enriched.sort((a, b) => b._sortKey - a._sortKey);
+  return enriched.map(({ _sortKey: _k, ...v }, idx) => ({ ...v, rank: idx + 1 }));
+}
+
+async function ensureContentSummary(
+  existing: ContentSummary | null | undefined,
+  contentType: string,
+  contentUrl: string | null,
+  brainRegions: Array<{ name: string; score: number; category: string }> = [],
+): Promise<ContentSummary> {
+  if (existing) return existing;
+  // Build minimal tribe/mirofish-like context from available brain region data
+  const attentionScore = brainRegions.find((r) => r.category === "attention")?.score ?? 60;
+  const emotionalScore = brainRegions.find((r) => r.category === "emotional")?.score ?? 60;
+  const dominantCategory = brainRegions.length > 0
+    ? [...brainRegions].sort((a, b) => b.score - a.score)[0]?.category ?? "visual"
+    : "visual";
+  const sentimentScore = emotionalScore / 100;
+  const fakeTribe: TribeOutput = {
+    brainRegions,
+    dominantNetwork: dominantCategory,
+    attentionScore: attentionScore / 100,
+    rewardActivation: 0.6,
+    emotionalValence: emotionalScore / 100,
+  };
+  const fakeMiroFish: MiroFishOutput = {
+    swarmPersonas: [],
+    swarmShareVelocity: 1.0,
+    propagationFactor: 0.5,
+    sentimentScore,
+  };
+  try {
+    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish);
+  } catch {
+    return deterministicContentSummaryFallback(contentType);
+  }
+}
+
 // ─── Simulation Pipeline ────────────────────────────────────────────────────
 export async function runSimulationPipelineExport(
   simulationId: string,
@@ -377,6 +489,7 @@ export async function runSimulationPipelineExport(
 async function runSimulationPipeline(
   simulationId: string,
   uploadId: string,
+  goal: OptimizationGoal = "virality",
 ): Promise<void> {
   const updateStatus = async (
     status: string,
@@ -444,7 +557,10 @@ async function runSimulationPipeline(
         await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
         const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
         await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
-        const autoResearchOutput = await runAutoResearchStage(tribeOutput, miroFishOutput, contentType);
+        const [autoResearchOutput, contentSummary] = await Promise.all([
+          runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
+          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput).catch(() => null),
+        ]);
         const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
         const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
           autoResearchOutput.optimizedViralityScore * 0.40 +
@@ -464,6 +580,7 @@ async function runSimulationPipeline(
           contentVariants: autoResearchOutput.contentVariants,
           tribeRawOutput: tribeOutput,
           miroFishRawOutput: miroFishOutput,
+          contentSummary,
         };
         inferenceMode = "ai-integrations";
       } else if (isDemo || process.env.DEMO_MODE === "true" || modalFailed) {
@@ -489,6 +606,29 @@ async function runSimulationPipeline(
     }
 
     result = { ...result, inferenceMode };
+
+    // ── Shared post-pipeline enrichment (runs for ALL inference paths) ──────────
+    // 1. Ensure contentSummary is always present (runs content summary LLM call for GPU path)
+    // 2. Add scoreDelta to each variant and sort by goal-aware impact function
+    {
+      const brainRegions = (result.brainRegions ?? []) as Array<{ name: string; score: number; category: string }>;
+      const baseScore = typeof result.neuralViralityScore === "number" ? result.neuralViralityScore : 0;
+      const rawVariants = (result.contentVariants ?? []) as Array<{
+        rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number;
+      }>;
+      const existingSummary = result.contentSummary as ContentSummary | null | undefined;
+
+      const [enrichedSummary] = await Promise.all([
+        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions),
+      ]);
+
+      result = {
+        ...result,
+        contentSummary: enrichedSummary,
+        contentVariants: enrichAndSortVariants(rawVariants, baseScore, brainRegions, goal),
+        optimizationGoal: goal,
+      };
+    }
 
     // Apply per-user calibration offsets to adjust predicted scores based on historical accuracy
     const [simForCalibration] = await db
@@ -841,8 +981,17 @@ simulateRouter.post(
       ];
     }
 
+    // Apply shared enrichment: add scoreDelta and sort by goal
+    const existingGoal = ((existingResult?.optimizationGoal ?? "virality") as OptimizationGoal);
+    const brainRegionsForIter = (existingResult?.brainRegions ?? []) as Array<{ name: string; score: number; category: string }>;
+    const baseScoreForIter = (existingResult?.neuralViralityScore as number) ?? 70;
+    const rawVariantsForIter = updatedVariants as Array<{
+      rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number;
+    }>;
+    const enrichedVariants = enrichAndSortVariants(rawVariantsForIter, baseScoreForIter, brainRegionsForIter, existingGoal);
+
     // Persist updated variants back to simulation result
-    const updatedResult = { ...(existingResult ?? {}), contentVariants: updatedVariants, autoResearchIterations: iterations };
+    const updatedResult = { ...(existingResult ?? {}), contentVariants: enrichedVariants, autoResearchIterations: iterations };
     await db
       .update(simulationsTable)
       .set({ result: updatedResult })
@@ -851,7 +1000,7 @@ simulateRouter.post(
     res.json({
       simulationId,
       autoResearchIterations: iterations,
-      contentVariants: updatedVariants,
+      contentVariants: enrichedVariants,
     });
   },
 );

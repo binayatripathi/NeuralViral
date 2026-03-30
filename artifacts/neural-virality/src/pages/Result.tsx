@@ -8,7 +8,7 @@ import { CorticalSurface } from "@/components/CorticalSurface";
 import {
   ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
-  Award, ChevronDown, ChevronUp,
+  Award, ChevronDown, ChevronUp, FileText, Tv2, Mic, Hash, Clock, MonitorPlay, CheckCircle2, XCircle, Info,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -22,6 +22,7 @@ import { motion, type Variants } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   visual: "#818cf8",
@@ -31,6 +32,49 @@ const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   attention: "#38bdf8",
   reward: "#a78bfa",
   default: "#94a3b8",
+};
+
+const BRAIN_REGION_TOOLTIPS: Record<string, { what: string; high: string; low: string }> = {
+  "V1/V2 Visual": {
+    what: "Primary visual cortex — processes raw visual input like edges, motion, and contrast.",
+    high: "Strong visual processing engagement. Your content's imagery is visually stimulating and hard to ignore.",
+    low: "Weak visual stimulation. The imagery may be too plain or low-contrast to capture attention.",
+  },
+  "Fusiform Gyrus": {
+    what: "Processes faces, text, and complex visual patterns. Crucial for brand and product recognition.",
+    high: "High recognition engagement. Faces, logos, or text are registering strongly — great for brand recall.",
+    low: "Low object recognition activation. The content may lack recognizable faces or prominent branding.",
+  },
+  "Amygdala": {
+    what: "The brain's emotional core — processes fear, excitement, desire, and emotional salience.",
+    high: "Strong emotional response. Your content is triggering genuine feelings — a key driver of sharing.",
+    low: "Weak emotional resonance. Content feels neutral — harder to convert viewers into sharers.",
+  },
+  "Nucleus Accumbens": {
+    what: "The brain's reward center — drives dopamine release, pleasure, and desire for more.",
+    high: "High reward anticipation. Viewers feel compelled and rewarded — strong predictor of click-throughs.",
+    low: "Low reward signal. The content isn't triggering enough desire or curiosity to motivate action.",
+  },
+  "Prefrontal Cortex": {
+    what: "Controls conscious attention, decision-making, and evaluating whether content is worth sharing.",
+    high: "High cognitive engagement. Viewers are actively processing and considering your content's message.",
+    low: "Low intentional attention. Viewers may be mentally disengaging or find the content too complex.",
+  },
+  "Hippocampus": {
+    what: "Memory formation hub — determines whether content is encoded into long-term memory.",
+    high: "Strong memory encoding. Your content is likely to be remembered hours and days later — key for recall.",
+    low: "Weak memory encoding. The content may not leave a lasting impression or be remembered post-view.",
+  },
+  "Superior Temporal": {
+    what: "Processes speech, music, and complex audio patterns. Drives language comprehension and audio branding.",
+    high: "Strong audio engagement. Voice, music, or sound design is amplifying the content's impact.",
+    low: "Low audio engagement. The audio track may not be reinforcing the visual message effectively.",
+  },
+  "Insula": {
+    what: "Governs empathy, disgust, social belonging, and gut-feel reactions.",
+    high: "Strong visceral response. Viewers feel connected, empathetic, or have a strong gut reaction.",
+    low: "Low social-emotional resonance. The content may feel too detached or impersonal for the target audience.",
+  },
 };
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -716,6 +760,75 @@ export default function Result() {
 
         <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
 
+          {/* Content Summary Block */}
+          {res.contentSummary && (
+            <motion.div variants={itemVariants}>
+              <Card className="border-white/10 bg-white/5">
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <FileText className="w-4 h-4 text-sky-400" />
+                    Content Summary
+                  </CardTitle>
+                  <CardDescription className="text-sm leading-relaxed">{res.contentSummary.topic}</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    {res.contentSummary.platform && (
+                      <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
+                          <MonitorPlay className="w-3 h-3" /> Platform
+                        </p>
+                        <p className="text-sm font-semibold text-white">{res.contentSummary.platform}</p>
+                      </div>
+                    )}
+                    <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
+                        <Hash className="w-3 h-3" /> Hook Type
+                      </p>
+                      <p className="text-sm font-semibold text-white">{res.contentSummary.hookType}</p>
+                    </div>
+                    <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
+                        <Tv2 className="w-3 h-3" /> Format
+                      </p>
+                      <p className="text-sm font-semibold text-white">{res.contentSummary.format}</p>
+                    </div>
+                    <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
+                        <Mic className="w-3 h-3" /> Tone
+                      </p>
+                      <p className="text-sm font-semibold text-white">{res.contentSummary.tone}</p>
+                    </div>
+                    {res.contentSummary.duration && (
+                      <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
+                          <Clock className="w-3 h-3" /> Duration
+                        </p>
+                        <p className="text-sm font-semibold text-white">{res.contentSummary.duration}</p>
+                      </div>
+                    )}
+                    <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">CTA Detected</p>
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        {res.contentSummary.ctaDetected ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4 text-green-400 shrink-0" />
+                            <p className="text-sm font-semibold text-green-400 truncate">{res.contentSummary.ctaText || "Yes"}</p>
+                          </>
+                        ) : (
+                          <>
+                            <XCircle className="w-4 h-4 text-red-400 shrink-0" />
+                            <p className="text-sm font-semibold text-red-400">None detected</p>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            </motion.div>
+          )}
+
           {/* Top Row: Score & Key Metrics */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <motion.div variants={itemVariants} className="col-span-1">
@@ -811,27 +924,53 @@ export default function Result() {
                     </ResponsiveContainer>
                   </div>
                 </div>
-                <div className="mt-4 space-y-1.5">
-                  {res.brainRegions.map((r) => (
-                    <div key={r.name} className="flex items-center gap-3">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default }}
-                      />
-                      <span className="text-xs text-muted-foreground w-40 truncate capitalize">{r.name}</span>
-                      <div className="flex-1 bg-white/5 rounded-full h-1.5 overflow-hidden">
-                        <div
-                          className="h-full rounded-full transition-all"
-                          style={{
-                            width: `${r.score}%`,
-                            backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default,
-                          }}
-                        />
-                      </div>
-                      <span className="text-xs text-white font-medium w-8 text-right">{Math.round(r.score)}</span>
-                    </div>
-                  ))}
-                </div>
+                <TooltipProvider delayDuration={200}>
+                  <div className="mt-4 space-y-1.5">
+                    {res.brainRegions.map((r) => {
+                      const tipData = BRAIN_REGION_TOOLTIPS[r.name];
+                      const isHigh = r.score >= 65;
+                      return (
+                        <div key={r.name} className="flex items-center gap-3">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                            style={{ backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default }}
+                          />
+                          <div className="flex items-center gap-1 w-40 shrink-0">
+                            <span className="text-xs text-muted-foreground truncate capitalize">{r.name}</span>
+                            {tipData && (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="cursor-help">
+                                    <Info className="w-3 h-3 text-muted-foreground/50 hover:text-muted-foreground transition-colors shrink-0" />
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="right" className="max-w-xs p-3 space-y-2 bg-[hsl(var(--card))] border border-white/10 text-white">
+                                  <p className="text-xs font-semibold" style={{ color: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default }}>
+                                    {r.name} — {r.category.charAt(0).toUpperCase() + r.category.slice(1)} Network
+                                  </p>
+                                  <p className="text-xs text-muted-foreground">{tipData.what}</p>
+                                  <p className="text-xs font-medium" style={{ color: isHigh ? "#4ade80" : "#f87171" }}>
+                                    {isHigh ? "▲ " : "▼ "}{isHigh ? tipData.high : tipData.low}
+                                  </p>
+                                </TooltipContent>
+                              </Tooltip>
+                            )}
+                          </div>
+                          <div className="flex-1 bg-white/5 rounded-full h-1.5 overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{
+                                width: `${r.score}%`,
+                                backgroundColor: BRAIN_CATEGORY_COLORS[r.category] ?? BRAIN_CATEGORY_COLORS.default,
+                              }}
+                            />
+                          </div>
+                          <span className="text-xs text-white font-medium w-8 text-right">{Math.round(r.score)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </TooltipProvider>
               </CardContent>
             </Card>
           </motion.div>
@@ -920,12 +1059,21 @@ export default function Result() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(localVariants ?? res.contentVariants).map((variant, i) => {
                     const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
+                    const scoreDelta = variant.scoreDelta;
                     return (
                       <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
-                        <div className="absolute top-4 right-4 bg-yellow-400/10 text-yellow-400 text-xs font-bold px-2 py-1 rounded">
-                          Score: {variant.score.toFixed(0)}
+                        <div className="absolute top-4 right-4 flex flex-col items-end gap-1">
+                          <div className="bg-yellow-400/10 text-yellow-400 text-xs font-bold px-2 py-1 rounded">
+                            Score: {variant.score.toFixed(0)}
+                          </div>
+                          {scoreDelta != null && scoreDelta > 0 && (
+                            <div className="bg-green-400/10 text-green-400 text-xs font-bold px-2 py-1 rounded flex items-center gap-0.5">
+                              <ChevronUp className="w-3 h-3" />
+                              +{scoreDelta} NVS
+                            </div>
+                          )}
                         </div>
-                        <h4 className="font-bold text-white mb-2 pr-20">{variant.description}</h4>
+                        <h4 className="font-bold text-white mb-2 pr-24">{variant.description}</h4>
                         <ul className="space-y-2 mt-4">
                           {variant.improvements.map((imp, j) => (
                             <li key={j} className="flex items-start gap-2 text-sm text-muted-foreground">

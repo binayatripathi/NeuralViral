@@ -95,6 +95,19 @@ export interface ContentVariant {
   description: string;
   score: number;
   improvements: string[];
+  /** Projected NeuralViral Score improvement from applying this variant */
+  scoreDelta?: number | null;
+}
+
+export interface ContentSummary {
+  topic: string;
+  hookType: string;
+  format: string;
+  tone: string;
+  ctaDetected: boolean;
+  ctaText?: string | null;
+  duration?: string | null;
+  platform?: string | null;
 }
 
 export type GpuStatusMode = (typeof GpuStatusMode)[keyof typeof GpuStatusMode];
@@ -137,6 +150,8 @@ export interface SimulationResult {
   shareProbability: number;
   sentimentScore: number;
   contentVariants: ContentVariant[];
+  /** Plain-language summary of the content produced by an additional LLM analysis pass */
+  contentSummary?: ContentSummary | null;
   /** Number of cortical surface vertices from TRIBE v2 GPU prediction (when available) */
   numVertices?: number | null;
   /** Per-vertex cortical activation values normalized to [0,1] (when GPU inference ran) */

@@ -55,9 +55,21 @@ export interface AutoResearchOutput {
     description: string;
     score: number;
     improvements: string[];
+    scoreDelta?: number;
   }>;
   optimizedViralityScore: number;
   predictedCtr: number;
+}
+
+export interface ContentSummary {
+  topic: string;
+  hookType: string;
+  format: string;
+  tone: string;
+  ctaDetected: boolean;
+  ctaText?: string;
+  duration?: string;
+  platform?: string;
 }
 
 export interface ViralityAnalysisResult {
@@ -80,9 +92,11 @@ export interface ViralityAnalysisResult {
     description: string;
     score: number;
     improvements: string[];
+    scoreDelta?: number;
   }>;
   tribeRawOutput: TribeOutput;
   miroFishRawOutput: MiroFishOutput;
+  contentSummary?: ContentSummary;
 }
 
 const BRAIN_REGIONS = [
@@ -99,6 +113,33 @@ const BRAIN_REGIONS = [
 function seededRng(seed: number, min: number, max: number): number {
   const x = Math.sin(seed * 9301 + 49297) * 233280;
   return min + (x - Math.floor(x)) * (max - min);
+}
+
+export function deterministicContentSummaryFallback(contentType: string): ContentSummary {
+  const hookTypes: Record<string, string> = {
+    video: "Pattern Interrupt",
+    image: "Visual Contrast",
+    audio: "Sonic Hook",
+    text: "Curiosity Gap",
+    demo: "Problem-Solution",
+  };
+  const formats: Record<string, string> = {
+    video: "Talking Head",
+    image: "Static Ad",
+    audio: "Voiceover Spot",
+    text: "Long-form Copy",
+    demo: "Demo Ad",
+  };
+  return {
+    topic: "Brand awareness campaign showcasing key product benefits",
+    hookType: hookTypes[contentType] ?? "Pattern Interrupt",
+    format: formats[contentType] ?? "Mixed Format",
+    tone: "Upbeat & Aspirational",
+    ctaDetected: true,
+    ctaText: "Shop Now",
+    duration: contentType === "video" || contentType === "audio" ? "0:30" : undefined,
+    platform: "Multi-platform",
+  };
 }
 
 function deterministicFallback(contentType: string): ViralityAnalysisResult {
@@ -281,18 +322,73 @@ Return JSON:
   );
 }
 
+export async function runContentSummaryStage(
+  contentType: string,
+  url: string | null | undefined,
+  tribeOutput: TribeOutput,
+  miroFishOutput: MiroFishOutput,
+): Promise<ContentSummary> {
+  const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
+  const dominantNetwork = tribeOutput.dominantNetwork;
+  const sentiment = miroFishOutput.sentimentScore > 0.65 ? "positive" : miroFishOutput.sentimentScore > 0.4 ? "neutral" : "negative";
+
+  return callJson<ContentSummary>(
+    `You are a content analyst summarizing marketing content for a virality analysis report.
+Based on the content type, URL (if provided), and neural analysis outputs, produce a structured plain-language summary.
+Return ONLY valid JSON with no markdown.`,
+    `Analyze this content and produce a structured summary:
+${contentDesc}
+
+Neural analysis context:
+- Dominant brain network activated: ${dominantNetwork}
+- Emotional valence: ${tribeOutput.emotionalValence.toFixed(2)} (0=negative, 1=positive)
+- Attention score: ${tribeOutput.attentionScore.toFixed(2)}
+- Audience sentiment signal: ${sentiment}
+
+Return JSON with this exact schema:
+{
+  "topic": "<1-sentence description of what this content is about>",
+  "hookType": "<one of: Pattern Interrupt | Curiosity Gap | Social Proof | Emotional Appeal | Controversy | Humor | Authority | Problem-Solution | Before-After | Visual Contrast | Sonic Hook | Story>",
+  "format": "<one of: Talking Head | Demo / Walkthrough | Montage | Animation | Voiceover Spot | Static Ad | Carousel | Long-form Copy | Short-form Copy | Meme | Podcast Clip | UGC Style>",
+  "tone": "<2-3 word descriptor, e.g. 'Upbeat & Aspirational', 'Educational & Authoritative', 'Humorous & Relatable', 'Urgent & Direct'>",
+  "ctaDetected": <true|false>,
+  "ctaText": "<detected CTA text or null>",
+  "duration": "<estimated duration like '0:15', '0:30', '1:00', or null if not a time-based format>",
+  "platform": "<best-fit platform or 'Multi-platform': TikTok | Instagram Reels | YouTube Shorts | YouTube | Facebook | LinkedIn | Twitter/X | Multi-platform>"
+}`,
+  );
+}
+
+function addScoreDeltasToVariants(
+  variants: Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number }>,
+  baseScore: number,
+): Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta: number }> {
+  return variants.map((v) => ({
+    ...v,
+    scoreDelta: Math.round(Math.max(0, v.score - baseScore)),
+  }));
+}
+
 export async function generateAIViralityAnalysis(
   contentType: string,
   url: string | null | undefined,
 ): Promise<ViralityAnalysisResult> {
   if (!openai) {
-    return deterministicFallback(contentType);
+    const fallback = deterministicFallback(contentType);
+    return {
+      ...fallback,
+      contentSummary: deterministicContentSummaryFallback(contentType),
+      contentVariants: addScoreDeltasToVariants(fallback.contentVariants, fallback.neuralViralityScore),
+    };
   }
 
   try {
     const tribeOutput = await runTribeStage(contentType, url);
     const miroFishOutput = await runMiroFishStage(tribeOutput, contentType);
-    const autoResearchOutput = await runAutoResearchStage(tribeOutput, miroFishOutput, contentType);
+    const [autoResearchOutput, contentSummary] = await Promise.all([
+      runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
+      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput).catch(() => deterministicContentSummaryFallback(contentType)),
+    ]);
 
     const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
 
@@ -303,8 +399,10 @@ export async function generateAIViralityAnalysis(
       miroFishOutput.propagationFactor * 100 * 0.15,
     );
 
+    const finalScore = Math.min(99, Math.max(10, neuralViralityScore));
+
     return {
-      neuralViralityScore: Math.min(99, Math.max(10, neuralViralityScore)),
+      neuralViralityScore: finalScore,
       predictedCtr: Math.round(autoResearchOutput.predictedCtr * 10) / 10,
       predictedShareVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
       shareProbability: Math.round(avgShareProb * 100) / 100,
@@ -312,12 +410,18 @@ export async function generateAIViralityAnalysis(
       sentimentScore: Math.round(miroFishOutput.sentimentScore * 100) / 100,
       brainRegions: tribeOutput.brainRegions,
       swarmPersonas: miroFishOutput.swarmPersonas,
-      contentVariants: autoResearchOutput.contentVariants,
+      contentVariants: addScoreDeltasToVariants(autoResearchOutput.contentVariants, finalScore),
       tribeRawOutput: tribeOutput,
       miroFishRawOutput: miroFishOutput,
+      contentSummary,
     };
   } catch (err) {
     console.error("AI pipeline error, using deterministic fallback:", err instanceof Error ? err.message : String(err));
-    return deterministicFallback(contentType);
+    const fallback = deterministicFallback(contentType);
+    return {
+      ...fallback,
+      contentSummary: deterministicContentSummaryFallback(contentType),
+      contentVariants: addScoreDeltasToVariants(fallback.contentVariants, fallback.neuralViralityScore),
+    };
   }
 }
