@@ -10,6 +10,8 @@ import {
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
   Award, ChevronDown, ChevronUp, FileText, Tv2, Mic, Hash, Clock, MonitorPlay, CheckCircle2, XCircle, Info,
 } from "lucide-react";
+import { VideoActionButtons } from "@/components/VideoActionButtons";
+import { buildCaption } from "@/lib/videoActions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -266,12 +268,20 @@ function PublisherPanel({
         </div>
 
         <div className="p-6 space-y-5">
-          {/* Video attachment indicator */}
+          {/* Video attachment indicator + actions */}
           {variant.videoUrl && (
-            <div className="flex items-center gap-2 p-3 bg-purple-500/10 border border-purple-500/20 rounded-lg">
-              <span className="text-purple-400 text-sm">🎬</span>
-              <span className="text-sm text-purple-300 font-medium">Veo 3 generated video attached</span>
-              <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 text-xs ml-auto">Video</Badge>
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 p-3 bg-purple-500/10 border border-purple-500/20 rounded-lg">
+                <span className="text-purple-400 text-sm">🎬</span>
+                <span className="text-sm text-purple-300 font-medium">Veo 3 generated video attached</span>
+                <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 text-xs ml-auto">Video</Badge>
+              </div>
+              <VideoActionButtons
+                videoUrl={variant.videoUrl}
+                caption={buildCaption(variant.description, variant.improvements)}
+                filename="veo3-video.mp4"
+                size="sm"
+              />
             </div>
           )}
 

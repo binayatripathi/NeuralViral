@@ -8,6 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { VideoActionButtons } from "@/components/VideoActionButtons";
+import { buildCaption } from "@/lib/videoActions";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -664,6 +666,13 @@ export function VideoGeneratorPanel({
                             </div>
                             {v.scoreDelta != null && <ScoreDelta delta={v.scoreDelta} />}
                           </div>
+
+                          {/* Download / Copy Caption / Share */}
+                          <VideoActionButtons
+                            videoUrl={v.videoUrl!}
+                            caption={buildCaption(suggestion.description, suggestion.improvements)}
+                            filename={`variant-${v.variantIndex + 1}.mp4`}
+                          />
 
                           {/* Post to Social button */}
                           <Button

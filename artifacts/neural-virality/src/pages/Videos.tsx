@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Play, Download, X, SkipBack, SkipForward, RotateCcw, Pause, Clock, Film } from "lucide-react";
+import { Play, X, SkipBack, SkipForward, RotateCcw, Pause, Clock, Film } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { CorticalPulse, SwarmIntelligence, CreatorHook, AgencyPitch, ScoreReveal, MindScience } from "../components/videos";
+import { VideoActionButtons } from "../components/VideoActionButtons";
 
 interface MarketingVideo {
 
@@ -184,13 +185,12 @@ function VideoPlayerModal({
     setIsPlaying(true);
   };
 
-  const handleDownload = () => {
-    if (!video.videoUrl) return;
-    const a = document.createElement("a");
-    a.href = `/api/storage${video.videoUrl}`;
-    a.download = `${video.title.toLowerCase().replace(/\s+/g, "-")}.mp4`;
-    a.click();
-  };
+  const videoSrc = video.videoUrl
+    ? /^https?:\/\//i.test(video.videoUrl)
+      ? video.videoUrl
+      : `/api/storage${video.videoUrl}`
+    : null;
+  const videoCaption = video.description ?? video.title;
 
   const progress = duration > 0 ? currentTime / duration : 0;
 
@@ -214,11 +214,11 @@ function VideoPlayerModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="relative aspect-video bg-black">
-          {video.videoUrl ? (
+          {videoSrc ? (
             <video
               ref={videoRef}
               className="w-full h-full object-contain"
-              src={`/api/storage${video.videoUrl}`}
+              src={videoSrc}
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={handleLoadedMetadata}
               onPlay={() => setIsPlaying(true)}
@@ -311,17 +311,18 @@ function VideoPlayerModal({
                 {formatDuration(Math.floor(currentTime))} / {formatDuration(Math.floor(duration))}
               </span>
             </div>
-
-            <button
-              onClick={handleDownload}
-              disabled={!video.videoUrl}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-white/60 hover:text-white hover:bg-white/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed"
-              title="Download MP4"
-            >
-              <Download className="w-4 h-4" />
-              Download
-            </button>
           </div>
+
+          {videoSrc && (
+            <div className="mt-4 pt-4 border-t border-white/10">
+              <VideoActionButtons
+                videoUrl={videoSrc}
+                caption={videoCaption}
+                filename={`${video.title.toLowerCase().replace(/\s+/g, "-")}.mp4`}
+                size="md"
+              />
+            </div>
+          )}
         </div>
       </motion.div>
     </motion.div>
