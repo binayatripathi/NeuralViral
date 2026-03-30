@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { lazy, Suspense, useState, useEffect } from "react";
 import { useParams, Link } from "wouter";
 import PageMeta from "@/components/PageMeta";
 import JsonLd from "@/components/JsonLd";
@@ -6,7 +6,7 @@ import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
-import { Brain3D } from "@/components/Brain3D";
+const Brain3D = lazy(() => import("@/components/Brain3D").then((m) => ({ default: m.Brain3D })));
 import {
   ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
@@ -1126,7 +1126,9 @@ export default function Result() {
               <CardContent>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="flex flex-col justify-center">
-                    <Brain3D regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
+                    <Suspense fallback={null}>
+                      <Brain3D regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
+                    </Suspense>
                   </div>
                   <div className="h-[280px]">
                     <ResponsiveContainer width="100%" height="100%">

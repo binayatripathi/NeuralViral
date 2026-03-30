@@ -21,6 +21,25 @@ import {
 
 export const simulateRouter = Router();
 
+// Simple in-memory TTL cache for usage quota DB lookups (30s TTL per user)
+interface CacheEntry<T> { value: T; expiresAt: number; }
+function makeCache<T>(ttlMs: number) {
+  const store = new Map<string, CacheEntry<T>>();
+  return {
+    get(key: string): T | undefined {
+      const entry = store.get(key);
+      if (!entry) return undefined;
+      if (Date.now() > entry.expiresAt) { store.delete(key); return undefined; }
+      return entry.value;
+    },
+    set(key: string, value: T): void {
+      store.set(key, { value, expiresAt: Date.now() + ttlMs });
+    },
+    delete(key: string): void { store.delete(key); },
+  };
+}
+const usageCache = makeCache<object>(30_000);
+
 // Multer setup — store in /tmp/uploads
 const uploadDir = "/tmp/neural-virality-uploads";
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
@@ -252,6 +271,8 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
         });
         return;
       }
+      // Invalidate usage cache so next /usage call reflects the incremented counter
+      usageCache.delete(`usage:${req.user!.id}`);
     }
 
     // For demo mode with no uploadId, create a placeholder demo upload
@@ -415,6 +436,13 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
   }
 
   try {
+    const cacheKey = `usage:${req.user.id}`;
+    const cached = usageCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const [user] = await db
       .select()
       .from(usersTable)
@@ -428,7 +456,9 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
     const now = new Date();
     const resetDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-    res.json({ used, limit, tier, resetDate: resetDate.toISOString() });
+    const result = { used, limit, tier, resetDate: resetDate.toISOString() };
+    usageCache.set(cacheKey, result);
+    res.json(result);
   } catch (err) {
     console.error("Usage error:", err);
     res.status(500).json({ error: "Failed to get usage" });

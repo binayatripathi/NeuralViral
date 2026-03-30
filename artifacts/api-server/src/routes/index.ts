@@ -10,6 +10,32 @@ import { videoGenerateRouter } from "./videoGenerate";
 import { db, simulationsTable, uploadsTable, type Simulation } from "@workspace/db";
 import { eq, or } from "drizzle-orm";
 
+// Simple in-memory TTL cache for hot endpoints
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+function makeCache<T>(ttlMs: number) {
+  const store = new Map<string, CacheEntry<T>>();
+  return {
+    get(key: string): T | undefined {
+      const entry = store.get(key);
+      if (!entry) return undefined;
+      if (Date.now() > entry.expiresAt) {
+        store.delete(key);
+        return undefined;
+      }
+      return entry.value;
+    },
+    set(key: string, value: T): void {
+      store.set(key, { value, expiresAt: Date.now() + ttlMs });
+    },
+  };
+}
+
+const gpuStatusCache = makeCache<object>(30_000);
+
 const router: IRouter = Router();
 
 // Health check
@@ -104,6 +130,12 @@ router.get("/results/:id", async (req: Request, res: Response) => {
 // Probes the actual deployed Modal service endpoints (TRIBE, MiroFish, AutoResearch)
 // to determine real GPU availability — not a generic modal.run/health check.
 router.get("/gpu-status", async (_req: Request, res: Response) => {
+  const cached = gpuStatusCache.get("gpu-status");
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+
   const modalConfigured = Boolean(process.env.MODAL_TOKEN_ID);
   const aiIntegrationsConfigured = Boolean(process.env.AI_INTEGRATIONS_OPENAI_BASE_URL);
 
@@ -166,7 +198,9 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
     provider = null;
   }
 
-  res.json({ available, mode, provider });
+  const result = { available, mode, provider };
+  gpuStatusCache.set("gpu-status", result);
+  res.json(result);
 });
 
 // SSE: live simulation status stream
