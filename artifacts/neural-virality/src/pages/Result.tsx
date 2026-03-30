@@ -4,7 +4,7 @@ import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
-import { CorticalSurface } from "@/components/CorticalSurface";
+import { Brain3D } from "@/components/Brain3D";
 import {
   ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
@@ -927,14 +927,14 @@ export default function Result() {
                   Cortical Activation Map
                 </CardTitle>
                 <CardDescription>
-                  Brain region activation scores from Stage 1 of the pipeline — lateral view, left hemisphere.
+                  Brain region activation scores from Stage 1 of the pipeline — interactive 3D view — drag to rotate.
                   Colors indicate activation level (blue=low, green=mid, red=high).
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="flex flex-col justify-center">
-                    <CorticalSurface regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
+                    <Brain3D regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
                   </div>
                   <div className="h-[280px]">
                     <ResponsiveContainer width="100%" height="100%">
