@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useParams, Link } from "wouter";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
@@ -23,6 +23,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { VideoGeneratorPanel } from "@/components/VideoGeneratorPanel";
 
 const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   visual: "#818cf8",
@@ -193,7 +194,7 @@ function PublisherPanel({
   onClose,
   onPublished,
 }: {
-  variant: { description: string; score: number; improvements: string[] };
+  variant: { description: string; score: number; improvements: string[]; videoUrl?: string };
   variantIndex: number;
   simulationId: string;
   simulationResult: Record<string, unknown>;
@@ -251,6 +252,15 @@ function PublisherPanel({
         </div>
 
         <div className="p-6 space-y-5">
+          {/* Video attachment indicator */}
+          {variant.videoUrl && (
+            <div className="flex items-center gap-2 p-3 bg-purple-500/10 border border-purple-500/20 rounded-lg">
+              <span className="text-purple-400 text-sm">🎬</span>
+              <span className="text-sm text-purple-300 font-medium">Veo 3 generated video attached</span>
+              <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 text-xs ml-auto">Video</Badge>
+            </div>
+          )}
+
           {/* Predicted metrics snapshot */}
           <div>
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">Predicted Performance</p>
@@ -610,8 +620,31 @@ export default function Result() {
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
-  const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[] } } | null>(null);
+  const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string } } | null>(null);
   const autoResearchMutation = useRunAutoResearchIteration();
+
+  const { data: generatedVariantsData } = useQuery({
+    queryKey: ["generated-variants", params.id],
+    queryFn: async () => {
+      const res = await fetch(`${BASE}/api/simulations/${params.id}/generated-variants`, { credentials: "include" });
+      if (!res.ok) return { generatedVariants: [] };
+      return res.json() as Promise<{ generatedVariants: Array<{
+        id: string;
+        simulationId: string;
+        userId: string;
+        suggestionIndex: number;
+        variantIndex: number;
+        prompt: string;
+        status: string;
+        videoUrl?: string | null;
+        thumbnailUrl?: string | null;
+        predictedScore?: number | null;
+        originalScore?: number | null;
+        errorMessage?: string | null;
+      }> }>;
+    },
+    enabled: !!params.id && isAuthenticated,
+  });
 
   const isPro = isAuthenticated && usageData?.tier === "pro";
 
@@ -1083,7 +1116,21 @@ export default function Result() {
                           ))}
                         </ul>
 
-                        {/* Launch to Social button */}
+                        {/* Generate 3 Videos (Pro feature) */}
+                        {isAuthenticated && params.id && (
+                          <VideoGeneratorPanel
+                            suggestion={variant}
+                            suggestionIndex={i}
+                            simulationId={params.id}
+                            isPro={isPro}
+                            onOpenPublisher={(videoVariant) =>
+                              setPublisherPanel({ variantIndex: i, variant: videoVariant })
+                            }
+                            existingVariants={generatedVariantsData?.generatedVariants ?? []}
+                          />
+                        )}
+
+                        {/* Launch to Social button (for non-video publish) */}
                         {isAuthenticated && (
                           <div className="mt-4 pt-4 border-t border-white/10">
                             {publishedVariant ? (

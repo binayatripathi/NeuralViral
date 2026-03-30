@@ -138,6 +138,27 @@ export const comparisonSessionsTable = pgTable("comparison_sessions", {
 export type ComparisonSession = typeof comparisonSessionsTable.$inferSelect;
 export type InsertComparisonSession = typeof comparisonSessionsTable.$inferInsert;
 
+// Generated video variants — Veo 3 generated variants per AutoResearch suggestion
+export const generatedVariantsTable = pgTable("generated_variants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  simulationId: varchar("simulation_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  suggestionIndex: integer("suggestion_index").notNull(), // which contentVariants[n] suggestion
+  variantIndex: integer("variant_index").notNull(), // 0, 1, or 2 (one of the 3 video variants)
+  prompt: text("prompt").notNull(), // the Veo 3 prompt used for generation
+  status: varchar("status").notNull().default("queued"), // queued | generating | ready | failed
+  videoUrl: text("video_url"), // object storage path or external URL when ready
+  thumbnailUrl: text("thumbnail_url"),
+  predictedScore: integer("predicted_score"),
+  originalScore: integer("original_score"), // the original suggestion score for delta display
+  errorMessage: text("error_message"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export type GeneratedVariant = typeof generatedVariantsTable.$inferSelect;
+export type InsertGeneratedVariant = typeof generatedVariantsTable.$inferInsert;
+
 // Marketing videos table — stores metadata for rendered NeuralVirality promo MP4s
 export const marketingVideosTable = pgTable("marketing_videos", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

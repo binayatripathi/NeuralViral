@@ -6,6 +6,7 @@ import { compareRouter } from "./compare";
 import { postizRouter, pollPublishedPosts } from "./postiz";
 import { videosRouter } from "./videos";
 import storageRouter from "./storage";
+import { videoGenerateRouter } from "./videoGenerate";
 import { db, simulationsTable, uploadsTable, type Simulation } from "@workspace/db";
 import { eq, or } from "drizzle-orm";
 
@@ -46,6 +47,9 @@ router.use("/", videosRouter);
 
 // Object storage routes (upload URL, serve objects)
 router.use("/", storageRouter);
+
+// Video generation routes (Veo 3 prompt builder + SSE generation stream)
+router.use("/", videoGenerateRouter);
 
 // GET /api/results/:id — result endpoint supporting:
 //   1. Owner access (authenticated user owns the simulation)

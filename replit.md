@@ -112,6 +112,40 @@ Without it (development), deterministic demo results are returned.
 - **Real-World Performance**: When real data is available, a "Real-World Performance" section appears on each published variant card showing side-by-side predicted vs actual metrics with color-coded deltas and plain-language verdicts.
 - **Calibration**: After real data arrives, a per-user calibration profile is built from all published simulations. New simulations apply the calibration offsets to displayed scores. A "Calibration Confidence" badge shows how many real campaigns back the adjustment.
 
+## AI Video Generation & Social Publishing (Task 18)
+
+Closes the full loop from AutoResearch suggestions to published social content via Veo 3.
+
+### Feature Overview
+- Each AutoResearch suggestion card on the Result page has a **"Generate 3 Videos"** button (Pro only)
+- Clicking it expands an in-card panel showing 3 auto-constructed Veo 3 prompts (LLM-generated using [Camera/Shot] + [Subject] + [Action] + [Setting] + [Style/Lighting] + [Audio/SFX] formula, 75-125 words)
+- User can review and edit prompts via "Edit Prompts" toggle before submitting
+- 3 video variants are generated async with per-variant SSE progress (Queued → Generating → Ready)
+- Generated videos play inline in a 3-column card grid
+- Each card shows its re-scored NeuralViral Score and delta vs original (e.g., "+14 pts")
+- "Post to Social" on each card opens the existing PublisherPanel, pre-filled with caption, platform hook, and a "Veo 3 video attached" indicator
+- Generated variants are stored in `generated_variants` DB table
+
+### New API Endpoints
+| Method | Path | Description |
+|---|---|---|
+| GET | /api/simulations/:id/generate-variants/prompts | Build/return 3 editable Veo 3 prompts for a suggestion |
+| POST | /api/simulations/:id/generate-variants | Start async Veo 3 generation (SSE stream) |
+| GET | /api/simulations/:id/generated-variants | Load all stored generated variants |
+
+### Veo 3 API Integration
+- Set `GOOGLE_AI_STUDIO_API_KEY` (or `VEO3_API_KEY`) to enable real Veo 3 generation
+- Model: `veo-3.0-generate-001` via `predictLongRunning` (async polling pattern, up to 8 min)
+- Generated videos are uploaded to Replit Object Storage; a 7-day signed URL is stored in DB
+- Without the API key, falls back to simulation mode using a public sample video URL
+- Prompt building uses the OpenAI-compatible LLM (AI_INTEGRATIONS_OPENAI_BASE_URL) when available, else deterministic fallback
+
+### New DB Table: `generated_variants`
+Fields: id, simulationId, userId, suggestionIndex, variantIndex, prompt, status (queued/generating/ready/failed), videoUrl, thumbnailUrl, predictedScore, originalScore, errorMessage, timestamps
+
+### New Component: `VideoGeneratorPanel.tsx`
+Located in `artifacts/neural-virality/src/components/VideoGeneratorPanel.tsx`
+
 ## Multi-Video Comparison (Task 17)
 
 Users can compare 2–3 videos side-by-side on the Simulate page.
@@ -171,6 +205,8 @@ Object storage is provisioned (DEFAULT_OBJECT_STORAGE_BUCKET_ID set). Files serv
 | REPLIT_CONNECTORS_HOSTNAME | Replit auto | For Stripe connector |
 | MODAL_TOKEN_ID | modal.com → Settings | Modal API token (for real GPU) |
 | MODAL_TOKEN_SECRET | modal.com → Settings | Modal API secret |
+| VEO3_API_KEY | Google AI Studio | Veo 3 video generation API key (optional; uses simulation if absent) |
+| VEO3_ENDPOINT_URL | Google AI Studio | Veo 3 endpoint URL (required with VEO3_API_KEY) |
 
 ## Deploying Modal GPU Services
 

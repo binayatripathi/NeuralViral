@@ -101,3 +101,16 @@ AUTORESEARCH_ENDPOINT_URL = "https://binayatripathi--neuralviral-autoresearch-op
 TRIBE_HEALTH_URL = "https://binayatripathi--neuralviral-tribe-health.modal.run"
 MIROFISH_HEALTH_URL = "https://binayatripathi--neuralviral-mirofish-health.modal.run"
 AUTORESEARCH_HEALTH_URL = "https://binayatripathi--neuralviral-autoresearch-health.modal.run"
+GOOGLE_AI_STUDIO_API_KEY = "AIzaSyDUrR-Hd7nOmKosIIVWNiZ7eboJTnEK0dI"
+
+[[ports]]
+localPort = 8080
+externalPort = 8080
+
+[[ports]]
+localPort = 8081
+externalPort = 8081
+
+[[ports]]
+localPort = 22908
+externalPort = 80
