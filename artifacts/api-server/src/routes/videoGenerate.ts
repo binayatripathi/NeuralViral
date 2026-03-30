@@ -33,6 +33,7 @@ async function buildVeo3Prompts(
   improvements: string[],
   brainRegions: Array<{ name: string; score: number; category: string }>,
   contentType: string,
+  originalContentContext?: string | null,
 ): Promise<Veo3Prompt[]> {
   const topRegions = [...brainRegions]
     .sort((a, b) => b.score - a.score)
@@ -42,14 +43,18 @@ async function buildVeo3Prompts(
 
   const improvementsList = improvements.slice(0, 3).join("; ");
 
+  const originalContextSection = originalContentContext
+    ? `\n--- ORIGINAL AD CONTENT ANALYSIS ---\n${originalContentContext}\n--- END ANALYSIS ---\n\nIMPORTANT: Each Veo 3 prompt must be an IMPROVED VERSION of this original ad. Use the visual identity, subject, format, hook style, brand elements, and CTA from the original analysis as the creative foundation, then apply the optimization suggestion to make it better.`
+    : "";
+
   if (!openai) {
     return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
   }
 
   try {
     const result = await callJson<PromptBuilderOutput>(
-      `You are a Veo 3 video generation prompt engineer specializing in viral social media content.
-Your job is to create 3 distinct, high-quality Veo 3 video generation prompts based on content optimization suggestions.
+      `You are a Veo 3 video generation prompt engineer specializing in viral social media ad content.
+Your job is to create 3 distinct, high-quality Veo 3 video generation prompts that are IMPROVED VERSIONS of an original ad asset.
 
 Each prompt MUST follow this exact formula:
 [Camera/Shot type] + [Subject with visual details] + [Action/movement] + [Setting/Environment] + [Style/Lighting] + [Audio/SFX]
@@ -57,24 +62,26 @@ Each prompt MUST follow this exact formula:
 Requirements:
 - Each prompt must be 75-125 words
 - Prompts must be diverse (different angles, settings, styles)
-- Each should target a different content angle from the suggestion
-- Focus on generating content that will maximize virality based on the brain activation data
-- Make each variant distinct enough to test different hypotheses
+- Each should implement a different aspect of the optimization suggestion
+- Ground every prompt in the original ad's visual identity: same product/subject, brand style, platform format, and core message — but improved
+- If original content analysis is provided, reference its specific elements (hook type, CTA copy, subject appearance, production style) in each prompt
+- Make each variant distinct enough to test different creative hypotheses while all being recognizable as improved versions of the same original ad
 Return ONLY valid JSON.`,
       `Content optimization suggestion: "${suggestionDescription}"
 Improvements to implement: ${improvementsList}
 Top brain activation regions: ${topRegions}
 Content type: ${contentType}
+${originalContextSection}
 
-Generate 3 Veo 3 video prompt variants. Each variant should implement the suggestion differently.
+Generate 3 Veo 3 video prompt variants. Each variant should implement the suggestion differently while being grounded in the original ad's content and identity.
 
 Return JSON:
 {
   "variants": [
     {
-      "prompt": "<full 75-125 word Veo 3 prompt>",
+      "prompt": "<full 75-125 word Veo 3 prompt grounded in original ad identity>",
       "cameraShot": "<camera/shot description>",
-      "subject": "<subject with visual details>",
+      "subject": "<subject with visual details matching original ad>",
       "action": "<action/movement>",
       "setting": "<setting/environment>",
       "styleLighting": "<style/lighting>",
@@ -440,12 +447,14 @@ videoGenerateRouter.get(
 
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
       const contentType = "video";
+      const visionAnalysis = (simResult?.visionAnalysis as string | null | undefined) ?? null;
 
       const prompts = await buildVeo3Prompts(
         suggestion.description,
         suggestion.improvements,
         brainRegions,
         contentType,
+        visionAnalysis,
       );
 
       res.json({
@@ -516,6 +525,7 @@ videoGenerateRouter.post(
       }
 
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
+      const visionAnalysis = (simResult?.visionAnalysis as string | null | undefined) ?? null;
 
       // Build or use user-provided prompts
       let prompts: Veo3Prompt[];
@@ -535,6 +545,7 @@ videoGenerateRouter.post(
           suggestion.improvements,
           brainRegions,
           "video",
+          visionAnalysis,
         );
       }
 

@@ -638,7 +638,7 @@ async function runSimulationPipeline(
         await updateStatus("running_vision", 8, "Vision Analysis: Analyzing uploaded content with GPT-4o…");
         const visionDesc = await analyzeContentWithVision(upload.filePath, upload.contentType);
         if (visionDesc) {
-          visionAnalysisExcerpt = visionDesc.slice(0, 600);
+          visionAnalysisExcerpt = visionDesc;
           // Combine user description + vision analysis into pipeline context
           pipelineContentDescription = userDescription
             ? `${userDescription}\n\nVision Analysis:\n${visionDesc}`

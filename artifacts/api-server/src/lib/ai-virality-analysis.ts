@@ -386,8 +386,12 @@ export async function runAutoResearchStage(
     .sort((a, b) => a.score - b.score)[0];
   const lowestPersona = [...miroFishOutput.swarmPersonas].sort((a, b) => a.shareProb - b.shareProb)[0];
   const contentContext = contentDescription
-    ? `\nContent context:\n${contentDescription}\n`
+    ? `\n--- ORIGINAL CONTENT ANALYSIS ---\n${contentDescription}\n--- END ANALYSIS ---\n`
     : "";
+
+  const contentContextInstruction = contentDescription
+    ? `The original content analysis above is your primary creative brief. Every variant description and improvement must directly reference and rewrite specific elements identified in that analysis (e.g., specific hook type, CTA placement, visual structure, emotional approach, pacing).`
+    : `No original content was provided. Generate conceptually strong variants for the given content type.`;
 
   return callJson<AutoResearchOutput>(
     `You are an LLM approximating the output schema of karpathy/autoresearch (autonomous experiment loop).
@@ -401,28 +405,39 @@ MiroFish avg share prob: ${avgShareProb.toFixed(2)} | velocity: ${miroFishOutput
 Lowest-converting persona: ${lowestPersona?.archetype ?? "Skeptic Analyst"} (shareProb: ${lowestPersona?.shareProb?.toFixed(2) ?? "0.40"})
 Sentiment: ${miroFishOutput.sentimentScore.toFixed(2)} | Content type: ${contentType}
 
-Each variant should target a specific bottleneck in the actual content. Make improvements concrete, specific to the real topic, and actionable.
+${contentContextInstruction}
+
+CRITICAL INSTRUCTIONS FOR VARIANT DESCRIPTIONS:
+- Each "description" must be a CONCRETE REWRITTEN VERSION of the original content concept — not a strategy label or abstract direction.
+- Describe what the improved ad would actually SHOW, SAY, and FEEL: what appears on screen, what is heard/read, how it opens, how it closes, what the CTA is, and what emotional experience it creates.
+- Reference specific elements from the original analysis by name (e.g., "Replace the slow product pan hook with a direct-to-camera line: 'This fixed my skin in 7 days'", not "Improve the hook").
+- Each variant should target a different bottleneck (attention hook, emotional resonance, or CTA conversion).
+
+CRITICAL INSTRUCTIONS FOR IMPROVEMENTS:
+- Each improvement bullet must be specific to an identified element from the original content.
+- Format: "[Action verb] the [specific element from analysis] [from X] to [specific Y]" (e.g., "Replace the static logo reveal at 0:02 with a kinetic text hook showing the product name mid-action", not "Add a hook").
+- Do NOT use generic labels like "incorporate emotional storytelling" or "improve CTA placement" without specifying exactly what changes and how.
 
 Return JSON:
 {
   "contentVariants": [
     {
       "rank": 1,
-      "description": "<specific high-impact intervention>",
+      "description": "<concrete rewritten ad concept — what it shows, says, feels; reference specific original elements>",
       "score": <65-97>,
-      "improvements": ["<concrete tactic 1>", "<concrete tactic 2>", "<concrete tactic 3>"]
+      "improvements": ["<specific element change 1 referencing original>", "<specific element change 2>", "<specific element change 3>"]
     },
     {
       "rank": 2,
-      "description": "<specific mid-impact intervention>",
+      "description": "<concrete rewritten ad concept targeting a different bottleneck>",
       "score": <60-90>,
-      "improvements": ["<concrete tactic 1>", "<concrete tactic 2>", "<concrete tactic 3>"]
+      "improvements": ["<specific element change 1>", "<specific element change 2>", "<specific element change 3>"]
     },
     {
       "rank": 3,
-      "description": "<specific complementary intervention>",
+      "description": "<concrete rewritten ad concept with complementary approach>",
       "score": <55-85>,
-      "improvements": ["<concrete tactic 1>", "<concrete tactic 2>", "<concrete tactic 3>"]
+      "improvements": ["<specific element change 1>", "<specific element change 2>", "<specific element change 3>"]
     }
   ],
   "optimizedViralityScore": <55-96>,
@@ -579,14 +594,29 @@ export async function analyzeContentWithVision(
 
   if (!isVideo && !isImage) return null;
 
-  const VISION_PROMPT = `You are a media content analyst. Analyze this content and describe:
-1. What you see (objects, people, setting, text overlays, colors, visual style)
-2. The apparent subject/topic and target audience
-3. The emotional tone and energy level
-4. Any call-to-action, branding elements, or key messages visible
-5. Content quality, production style, and notable visual techniques
+  const VISION_PROMPT = `You are an expert advertising creative analyst. Analyze this ad content and produce a rich, structured creative brief that captures every detail needed to understand and improve this ad. Cover ALL of the following:
 
-Be specific and detailed. This analysis will be used to predict content virality.`;
+1. HOOK TYPE & OPENING STRATEGY: Describe exactly how the ad opens (first 1-3 seconds). Is it a talking head, text-on-screen, product reveal, problem/solution setup, shock/curiosity, testimonial, demo, or other? What is the opening line or visual beat?
+
+2. SUBJECT & PRODUCT IDENTIFICATION: What product, service, or brand is being advertised? Describe the hero subject — person, object, or concept — in detail (appearance, role, how they/it is featured).
+
+3. BRAND & LOGO ELEMENTS: Where and when do brand colors, logos, watermarks, or brand names appear? Describe their placement, size, and timing.
+
+4. CTA (CALL TO ACTION): What is the exact CTA text or verbal instruction? Where does it appear (overlay, end card, verbal)? What position on screen and at what point in the content?
+
+5. VISUAL HIERARCHY & COMPOSITION: Describe the layout. What element draws the eye first? How is text layered over video/image? What is foregrounded vs. backgrounded?
+
+6. EMOTIONAL TRIGGERS: What emotions does this content attempt to evoke? List specific techniques: humor, fear, FOMO, aspiration, social proof, urgency, empathy, excitement, etc. How are they executed visually or verbally?
+
+7. PLATFORM FORMAT SIGNALS: What platform is this optimized for (TikTok vertical, Instagram Reel, YouTube pre-roll, Facebook feed, etc.)? What is the aspect ratio? Are there platform-specific UI elements (captions, subtitles, native text styles)?
+
+8. PRODUCTION QUALITY & STYLE: Is this UGC (user-generated content), polished studio production, screen recording, animation, or hybrid? Describe lighting, camera stability, editing pace, and any motion graphics.
+
+9. PACING & STRUCTURE: Describe the pacing. How many cuts or scene changes? Is there a clear narrative arc (problem → solution → CTA)? What is the approximate rhythm (fast-cut, slow-burn, single-take)?
+
+10. SPECIFIC IMPROVEMENT OPPORTUNITIES: Based on what you see, identify 2-3 specific, concrete weaknesses in the current execution (e.g., "the CTA appears only at the end with no urgency language", "the hook is a slow product pan with no verbal engagement").
+
+Be extremely specific. Reference exact visual elements, text copy, timing, and composition details. This analysis is the creative brief for rewriting and improving the ad.`;
 
   try {
     if (isImage) {
@@ -596,7 +626,7 @@ Be specific and detailed. This analysis will be used to predict content virality
 
       const response = await openai.chat.completions.create({
         model: "gpt-4o",
-        max_tokens: 800,
+        max_tokens: 1800,
         messages: [
           {
             role: "user",
@@ -690,14 +720,14 @@ Be specific and detailed. This analysis will be used to predict content virality
 
       const response = await openai.chat.completions.create({
         model: "gpt-4o",
-        max_tokens: 900,
+        max_tokens: 1800,
         messages: [
           {
             role: "user",
             content: [
               {
                 type: "text",
-                text: `${VISION_PROMPT}\n\nThese are ${frames.length} key frames sampled from the video. Analyze the video as a whole based on these frames.`,
+                text: `${VISION_PROMPT}\n\nThese are ${frames.length} key frames sampled from the video. Analyze the video as a whole based on these frames, inferring pacing and temporal structure from the sequence of frames.`,
               },
               ...imageContents,
             ],
