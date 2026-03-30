@@ -12,6 +12,7 @@ import {
   runAutoResearchStage,
   runContentSummaryStage,
   deterministicContentSummaryFallback,
+  fetchUrlMetadata,
   type TribeOutput,
   type MiroFishOutput,
   type ContentSummary,
@@ -449,6 +450,7 @@ async function ensureContentSummary(
   contentType: string,
   contentUrl: string | null,
   brainRegions: Array<{ name: string; score: number; category: string }> = [],
+  contentDescription?: string | null,
 ): Promise<ContentSummary> {
   if (existing) return existing;
   // Build minimal tribe/mirofish-like context from available brain region data
@@ -471,8 +473,9 @@ async function ensureContentSummary(
     propagationFactor: 0.5,
     sentimentScore,
   };
+  const desc = contentDescription ?? (contentUrl ? await fetchUrlMetadata(contentUrl).catch(() => null) : null);
   try {
-    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish);
+    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish, desc);
   } catch {
     return deterministicContentSummaryFallback(contentType);
   }
@@ -532,6 +535,7 @@ async function runSimulationPipeline(
     // TRIBE_ENDPOINT_URL must also be set; MODAL_TOKEN_ID alone is not enough (endpoints need deployment).
 
     let modalFailed = false;
+    let pipelineContentDescription: string | null = null;
     if (process.env.MODAL_TOKEN_ID && process.env.TRIBE_ENDPOINT_URL && upload && !isDemo) {
       try {
         await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
@@ -553,13 +557,17 @@ async function runSimulationPipeline(
         } else {
           await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
         }
-        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
+        pipelineContentDescription = contentUrl ? await fetchUrlMetadata(contentUrl).catch(() => null) : null;
+        if (pipelineContentDescription) {
+          console.log(`[NeuralViral] Fetched URL metadata for ${contentUrl}:`, pipelineContentDescription.slice(0, 200));
+        }
+        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl, pipelineContentDescription);
         await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
         const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
         await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
         const [autoResearchOutput, contentSummary] = await Promise.all([
-          runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
-          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput).catch(() => null),
+          runAutoResearchStage(tribeOutput, miroFishOutput, contentType, pipelineContentDescription),
+          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput, pipelineContentDescription).catch(() => null),
         ]);
         const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
         const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
@@ -619,7 +627,7 @@ async function runSimulationPipeline(
       const existingSummary = result.contentSummary as ContentSummary | null | undefined;
 
       const [enrichedSummary] = await Promise.all([
-        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions),
+        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions, pipelineContentDescription),
       ]);
 
       result = {

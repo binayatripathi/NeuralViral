@@ -27,6 +27,7 @@
  */
 
 import { openai } from "./ai-client";
+import { validatePublicUrl } from "./urlValidator";
 
 export interface TribeOutput {
   brainRegions: Array<{ name: string; score: number; category: string }>;
@@ -189,6 +190,97 @@ function deterministicFallback(contentType: string): ViralityAnalysisResult {
   };
 }
 
+function extractMetadataFromHtml(html: string): string | null {
+  const extract = (pattern: RegExp): string | null => {
+    const m = html.match(pattern);
+    return m?.[1]?.trim() || null;
+  };
+
+  const title =
+    extract(/<meta\s+property=["']og:title["']\s+content=["']([^"']{1,300})["']/i) ||
+    extract(/<meta\s+content=["']([^"']{1,300})["']\s+property=["']og:title["']/i) ||
+    extract(/<title[^>]*>([^<]{1,300})<\/title>/i);
+
+  const ogDescription =
+    extract(/<meta\s+property=["']og:description["']\s+content=["']([^"']{1,500})["']/i) ||
+    extract(/<meta\s+content=["']([^"']{1,500})["']\s+property=["']og:description["']/i);
+
+  const metaDescription =
+    extract(/<meta\s+name=["']description["']\s+content=["']([^"']{1,500})["']/i) ||
+    extract(/<meta\s+content=["']([^"']{1,500})["']\s+name=["']description["']/i);
+
+  const siteName =
+    extract(/<meta\s+property=["']og:site_name["']\s+content=["']([^"']{1,200})["']/i) ||
+    extract(/<meta\s+content=["']([^"']{1,200})["']\s+property=["']og:site_name["']/i);
+
+  const parts: string[] = [];
+  if (siteName) parts.push(`Site: ${siteName}`);
+  if (title) parts.push(`Title: ${title}`);
+  if (ogDescription) parts.push(`Description: ${ogDescription}`);
+  else if (metaDescription) parts.push(`Description: ${metaDescription}`);
+
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
+const FETCH_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.5",
+};
+
+/**
+ * Fetch a URL and extract meaningful metadata from the HTML for content analysis.
+ * Guards against SSRF via redirect chains: each redirect target is re-validated.
+ * Returns a text summary of the scraped metadata, or null on failure.
+ */
+export async function fetchUrlMetadata(rawUrl: string): Promise<string | null> {
+  try {
+    await validatePublicUrl(rawUrl);
+  } catch {
+    return null;
+  }
+
+  try {
+    const resp = await fetch(rawUrl, {
+      headers: FETCH_HEADERS,
+      redirect: "manual",
+      signal: AbortSignal.timeout(8_000),
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const rawLocation = resp.headers.get("location");
+      if (!rawLocation) return null;
+      // Resolve relative redirects against the original request URL before validation
+      let location: string;
+      try {
+        location = new URL(rawLocation, rawUrl).href;
+      } catch {
+        return null;
+      }
+      try {
+        await validatePublicUrl(location);
+      } catch {
+        return null;
+      }
+      const redirectResp = await fetch(location, {
+        headers: FETCH_HEADERS,
+        redirect: "manual",
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!redirectResp.ok) return null;
+      const html = await redirectResp.text();
+      return extractMetadataFromHtml(html);
+    }
+
+    if (!resp.ok) return null;
+
+    const html = await resp.text();
+    return extractMetadataFromHtml(html);
+  } catch {
+    return null;
+  }
+}
+
 export async function callJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
   if (!openai) throw new Error("OpenAI client not configured");
   const response = await openai.chat.completions.create({
@@ -205,8 +297,19 @@ export async function callJson<T>(systemPrompt: string, userPrompt: string): Pro
   return JSON.parse(text) as T;
 }
 
-export async function runTribeStage(contentType: string, url: string | null | undefined): Promise<TribeOutput> {
-  const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
+export async function runTribeStage(
+  contentType: string,
+  url: string | null | undefined,
+  contentDescription?: string | null,
+): Promise<TribeOutput> {
+  let contentDesc: string;
+  if (contentDescription) {
+    contentDesc = `Content metadata:\n${contentDescription}\n\nURL: ${url ?? "not provided"} (type: ${contentType})`;
+  } else if (url) {
+    contentDesc = `URL: ${url} (type: ${contentType})`;
+  } else {
+    contentDesc = `Content type: ${contentType}`;
+  }
   return callJson<TribeOutput>(
     `You are an LLM approximating the output schema of TRIBE v2 (Meta FAIR brain encoding model).
 TRIBE v2 maps visual/video content to predicted fMRI brain region activation scores; you are providing
@@ -273,12 +376,16 @@ export async function runAutoResearchStage(
   tribeOutput: TribeOutput,
   miroFishOutput: MiroFishOutput,
   contentType: string,
+  contentDescription?: string | null,
 ): Promise<AutoResearchOutput> {
   const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
   const bottleneck = [...tribeOutput.brainRegions]
     .filter(r => r.category === "attention" || r.category === "reward")
     .sort((a, b) => a.score - b.score)[0];
   const lowestPersona = [...miroFishOutput.swarmPersonas].sort((a, b) => a.shareProb - b.shareProb)[0];
+  const contentContext = contentDescription
+    ? `\nContent context:\n${contentDescription}\n`
+    : "";
 
   return callJson<AutoResearchOutput>(
     `You are an LLM approximating the output schema of karpathy/autoresearch (autonomous experiment loop).
@@ -286,13 +393,13 @@ AutoResearch runs a program-driven hypothesis→score→select loop on GPU; you 
 estimate of content variant rankings using prior stage pipeline metrics as the objective function
 when the real Modal GPU service is unavailable. Return ONLY valid JSON.`,
     `Pipeline outputs — generate 3 ranked content optimization variants:
-
+${contentContext}
 TRIBE bottleneck: ${bottleneck?.name ?? "Prefrontal Cortex"} (score: ${bottleneck?.score ?? 50}/100)
 MiroFish avg share prob: ${avgShareProb.toFixed(2)} | velocity: ${miroFishOutput.swarmShareVelocity.toFixed(2)}x
 Lowest-converting persona: ${lowestPersona?.archetype ?? "Skeptic Analyst"} (shareProb: ${lowestPersona?.shareProb?.toFixed(2) ?? "0.40"})
 Sentiment: ${miroFishOutput.sentimentScore.toFixed(2)} | Content type: ${contentType}
 
-Each variant should target a specific bottleneck. Make improvements concrete and actionable.
+Each variant should target a specific bottleneck in the actual content. Make improvements concrete, specific to the real topic, and actionable.
 
 Return JSON:
 {
@@ -327,8 +434,16 @@ export async function runContentSummaryStage(
   url: string | null | undefined,
   tribeOutput: TribeOutput,
   miroFishOutput: MiroFishOutput,
+  contentDescription?: string | null,
 ): Promise<ContentSummary> {
-  const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
+  let contentDesc: string;
+  if (contentDescription) {
+    contentDesc = `Content metadata:\n${contentDescription}\n\nURL: ${url ?? "not provided"} (type: ${contentType})`;
+  } else if (url) {
+    contentDesc = `URL: ${url} (type: ${contentType})`;
+  } else {
+    contentDesc = `Content type: ${contentType}`;
+  }
   const dominantNetwork = tribeOutput.dominantNetwork;
   const sentiment = miroFishOutput.sentimentScore > 0.65 ? "positive" : miroFishOutput.sentimentScore > 0.4 ? "neutral" : "negative";
 
@@ -383,11 +498,15 @@ export async function generateAIViralityAnalysis(
   }
 
   try {
-    const tribeOutput = await runTribeStage(contentType, url);
+    const contentDescription = url ? await fetchUrlMetadata(url).catch(() => null) : null;
+    if (contentDescription) {
+      console.log(`[AI-Virality] Fetched URL metadata for ${url}:`, contentDescription.slice(0, 200));
+    }
+    const tribeOutput = await runTribeStage(contentType, url, contentDescription);
     const miroFishOutput = await runMiroFishStage(tribeOutput, contentType);
     const [autoResearchOutput, contentSummary] = await Promise.all([
-      runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
-      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput).catch(() => deterministicContentSummaryFallback(contentType)),
+      runAutoResearchStage(tribeOutput, miroFishOutput, contentType, contentDescription),
+      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput, contentDescription).catch(() => deterministicContentSummaryFallback(contentType)),
     ]);
 
     const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;

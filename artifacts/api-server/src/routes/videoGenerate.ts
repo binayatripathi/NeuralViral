@@ -638,6 +638,88 @@ videoGenerateRouter.post(
   },
 );
 
+// ─── POST /api/simulations/:id/generated-variants/:variantId/refresh-url ──────
+
+videoGenerateRouter.post(
+  "/simulations/:id/generated-variants/:variantId/refresh-url",
+  async (req: Request, res: Response) => {
+    if (!req.isAuthenticated()) {
+      res.status(401).json({ error: "Login required" });
+      return;
+    }
+
+    const simId = String(req.params.id);
+    const variantId = String(req.params.variantId);
+
+    try {
+      const [variant] = await db
+        .select()
+        .from(generatedVariantsTable)
+        .where(and(
+          eq(generatedVariantsTable.id, variantId),
+          eq(generatedVariantsTable.simulationId, simId),
+          eq(generatedVariantsTable.userId, req.user!.id),
+        ));
+
+      if (!variant) {
+        res.status(404).json({ error: "Variant not found" });
+        return;
+      }
+
+      if (variant.status !== "ready") {
+        res.status(400).json({ error: "Variant is not ready" });
+        return;
+      }
+
+      const privateObjectDir = process.env.PRIVATE_OBJECT_DIR;
+      if (!privateObjectDir) {
+        res.status(500).json({ error: "Object storage not configured" });
+        return;
+      }
+
+      const trimmed = privateObjectDir.startsWith("/") ? privateObjectDir.slice(1) : privateObjectDir;
+      const parts = trimmed.split("/");
+      const bucketName = parts[0];
+      const dirPrefix = parts.slice(1).join("/");
+      const objectName = dirPrefix
+        ? `${dirPrefix}/generated-videos/${variantId}.mp4`
+        : `generated-videos/${variantId}.mp4`;
+
+      const REPLIT_SIDECAR_URL = "http://127.0.0.1:1106";
+      const sigResp = await fetch(`${REPLIT_SIDECAR_URL}/object-storage/signed-object-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bucket_name: bucketName,
+          object_name: objectName,
+          method: "GET",
+          expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+
+      if (!sigResp.ok) {
+        const errText = await sigResp.text();
+        console.error(`[VideoGenerate] Refresh URL failed ${sigResp.status}:`, errText.slice(0, 200));
+        res.status(500).json({ error: "Failed to refresh signed URL" });
+        return;
+      }
+
+      const { signed_url } = await sigResp.json() as { signed_url: string };
+
+      await db
+        .update(generatedVariantsTable)
+        .set({ videoUrl: signed_url })
+        .where(eq(generatedVariantsTable.id, variantId));
+
+      res.json({ videoUrl: signed_url });
+    } catch (err) {
+      console.error("[VideoGenerate] Refresh URL error:", err);
+      res.status(500).json({ error: "Failed to refresh signed URL" });
+    }
+  },
+);
+
 // ─── GET /api/simulations/:id/generated-variants ──────────────────────────────
 
 videoGenerateRouter.get(

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { useQueryClient } from "@tanstack/react-query";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -147,23 +148,11 @@ export function VideoGeneratorPanel({
   const [isLoadingPrompts, setIsLoadingPrompts] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [showEditPrompts, setShowEditPrompts] = useState(false);
-  const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>(() => {
-    const byIndex = new Map<number, StoredVariant>();
-    existingVariants
-      .filter((v) => v.suggestionIndex === suggestionIndex)
-      .forEach((v) => byIndex.set(v.variantIndex, v));
-    return Array.from(byIndex.values()).map((v) => ({
-      id: v.id,
-      variantIndex: v.variantIndex,
-      status: (v.status as GeneratedVariant["status"]),
-      videoUrl: v.videoUrl ?? undefined,
-      predictedScore: v.predictedScore ?? undefined,
-      originalScore: v.originalScore ?? undefined,
-      scoreDelta: v.predictedScore != null && v.originalScore != null ? v.predictedScore - v.originalScore : undefined,
-      prompt: v.prompt,
-    }));
-  });
+  const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>([]);
+  const isGeneratingRef = useRef(false);
+  const refreshedVariantIdsRef = useRef<Set<string>>(new Set());
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const sseRef = useRef<EventSource | null>(null);
 
   const hasExistingReady = generatedVariants.some((v) => v.status === "ready");
@@ -303,6 +292,127 @@ export function VideoGeneratorPanel({
       setIsGenerating(false);
     }
   };
+
+  useEffect(() => {
+    if (isGeneratingRef.current) return;
+    const byIndex = new Map<number, StoredVariant>();
+    existingVariants
+      .filter((v) => v.suggestionIndex === suggestionIndex)
+      .forEach((v) => byIndex.set(v.variantIndex, v));
+
+    if (byIndex.size === 0) {
+      setGeneratedVariants([]);
+      return;
+    }
+
+    const mapped: GeneratedVariant[] = Array.from(byIndex.values()).map((v) => ({
+      id: v.id,
+      variantIndex: v.variantIndex,
+      status: (v.status as GeneratedVariant["status"]),
+      videoUrl: v.videoUrl ?? undefined,
+      predictedScore: v.predictedScore ?? undefined,
+      originalScore: v.originalScore ?? undefined,
+      scoreDelta: v.predictedScore != null && v.originalScore != null ? v.predictedScore - v.originalScore : undefined,
+      prompt: v.prompt,
+    }));
+    setGeneratedVariants(mapped);
+
+    // Refresh signed URLs for ready variants that may be nearing expiry.
+    // Only storage-backed variants with recognised signed URL query params are refreshed.
+    // Plain public URLs (no expiry params) are left untouched to avoid replacing working URLs
+    // with signed URLs that point to non-existent storage objects.
+    // Recognised signed URL formats:
+    //   - GCS V4: X-Goog-Date (YYYYMMDDTHHMMSSZ) + X-Goog-Expires (duration seconds)
+    //   - AWS/GCS V2: Expires (unix epoch seconds, validated > 1e12ms)
+    //   - Azure SAS: se (ISO8601 expiry timestamp)
+    const now = Date.now();
+    const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+    const readyNeedingRefresh = Array.from(byIndex.values()).filter((v) => {
+      if (v.status !== "ready" || !v.videoUrl) return false;
+      if (refreshedVariantIdsRef.current.has(v.id)) return false;
+      try {
+        const urlObj = new URL(v.videoUrl);
+
+        // GCS V4: X-Goog-Date + X-Goog-Expires are present (this is a storage-backed signed URL)
+        const googDate = urlObj.searchParams.get("X-Goog-Date");
+        const googExpires = urlObj.searchParams.get("X-Goog-Expires");
+        if (googDate && googExpires) {
+          // Normalize compact ISO8601 format: 20240101T120000Z -> 2024-01-01T12:00:00Z
+          const normalized = googDate.replace(
+            /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/,
+            "$1-$2-$3T$4:$5:$6Z",
+          );
+          const createdMs = new Date(normalized).getTime();
+          const durationMs = Number(googExpires) * 1000;
+          if (!isNaN(createdMs) && !isNaN(durationMs)) {
+            const expiresAt = createdMs + durationMs;
+            return expiresAt - now < ONE_DAY_MS;
+          }
+          // Has GCS V4 params but couldn't parse — still a signed storage URL, refresh it
+          return true;
+        }
+
+        // AWS/GCS V2: Expires = unix epoch seconds (must be a large epoch to distinguish from garbage)
+        const epochExpires = urlObj.searchParams.get("Expires");
+        if (epochExpires) {
+          const expiresMs = Number(epochExpires) * 1000;
+          if (!isNaN(expiresMs) && expiresMs > 1_000_000_000_000) {
+            return expiresMs - now < ONE_DAY_MS;
+          }
+        }
+
+        // Azure SAS: se = ISO8601 expiry timestamp
+        const seParam = urlObj.searchParams.get("se");
+        if (seParam) {
+          const expiresMs = new Date(seParam).getTime();
+          if (!isNaN(expiresMs)) {
+            return expiresMs - now < ONE_DAY_MS;
+          }
+        }
+
+        // No recognised signed URL expiry params — do NOT refresh (plain public URL, e.g. fallback CDN)
+        return false;
+      } catch {
+        return false;
+      }
+    });
+
+    if (readyNeedingRefresh.length > 0) {
+      Promise.all(
+        readyNeedingRefresh.map(async (v) => {
+          try {
+            const res = await fetch(
+              `${BASE}/api/simulations/${simulationId}/generated-variants/${v.id}/refresh-url`,
+              { method: "POST", credentials: "include" },
+            );
+            if (!res.ok) return null;
+            const data = await res.json() as { videoUrl: string };
+            return { id: v.id, variantIndex: v.variantIndex, videoUrl: data.videoUrl };
+          } catch {
+            return null;
+          }
+        }),
+      ).then((results) => {
+        const updates = results.filter((r): r is { variantIndex: number; videoUrl: string; id: string } => r !== null);
+        if (updates.length > 0) {
+          setGeneratedVariants((prev) =>
+            prev.map((v) => {
+              const update = updates.find((u) => u.variantIndex === v.variantIndex);
+              return update ? { ...v, videoUrl: update.videoUrl } : v;
+            }),
+          );
+          void queryClient.invalidateQueries({ queryKey: ["generated-variants", simulationId] });
+          updates.forEach((u) => {
+            refreshedVariantIdsRef.current.add(u.id);
+          });
+        }
+      }).catch(() => {});
+    }
+  }, [existingVariants, suggestionIndex, simulationId, queryClient]);
+
+  useEffect(() => {
+    isGeneratingRef.current = isGenerating;
+  }, [isGenerating]);
 
   useEffect(() => {
     return () => {
