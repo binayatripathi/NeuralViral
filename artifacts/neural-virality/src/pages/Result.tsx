@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useParams, Link } from "wouter";
+import PageMeta from "@/components/PageMeta";
+import JsonLd from "@/components/JsonLd";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
@@ -835,8 +837,30 @@ export default function Result() {
     category: r.category,
   }));
 
+  const resultTitle = data?.filename ?? data?.url ?? "Simulation";
+  const resultScore = data?.result?.neuralViralityScore;
+  const dynamicTitle = resultScore
+    ? `Viral Score ${Math.round(resultScore as number)} for ${resultTitle}`
+    : `Results for ${resultTitle}`;
+  const dynamicDescription = `View the NeuralViral AI virality analysis for "${resultTitle}". See brain region encodings, MiroFish swarm reactions, AutoResearch suggestions, and a full NeuralViral Score breakdown.`;
+
+  const resultWebPageSchema = {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: `${dynamicTitle} — NeuralViral`,
+    description: dynamicDescription,
+    url: `https://neuralviral.replit.app/results/${params.id}`,
+  };
+
   return (
     <>
+      <PageMeta
+        title={dynamicTitle}
+        description={dynamicDescription}
+        canonicalPath={`/results/${params.id}`}
+        noindex
+      />
+      <JsonLd data={resultWebPageSchema} />
       {publisherPanel && (
         <PublisherPanel
           variant={publisherPanel.variant}

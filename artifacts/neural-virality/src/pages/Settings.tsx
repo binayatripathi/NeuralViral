@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 import { useAuth } from "@workspace/replit-auth-web";
+import PageMeta from "@/components/PageMeta";
+import JsonLd from "@/components/JsonLd";
 import { CreditCard, User, LogOut, ArrowRight, ShieldCheck, Share2, Check, X, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,6 +109,19 @@ export default function Settings() {
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-10 w-full space-y-6">
+      <PageMeta
+        title="Account Settings"
+        description="Manage your NeuralViral account, billing, subscription plan, and social publishing connections."
+        canonicalPath="/settings"
+        noindex
+      />
+      <JsonLd data={{
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: "Account Settings — NeuralViral",
+        description: "Manage your NeuralViral account details, subscription plan, billing, and social publishing channel connections.",
+        url: "https://neuralviral.replit.app/settings",
+      }} />
       <div>
         <h1 className="text-3xl font-display font-bold text-white">Settings</h1>
         <p className="text-muted-foreground mt-1">Manage your account and billing.</p>

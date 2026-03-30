@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
+import PageMeta from "@/components/PageMeta";
+import JsonLd from "@/components/JsonLd";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useDropzone } from "react-dropzone";
 import { motion, AnimatePresence } from "framer-motion";
@@ -275,7 +277,19 @@ export default function Simulate() {
 
   return (
     <div className="flex-1 w-full max-w-4xl mx-auto px-4 py-12 sm:px-6 lg:px-8 flex flex-col justify-center min-h-[calc(100vh-4rem)]">
-      
+      <PageMeta
+        title="Analyze Viral Potential"
+        description="Upload an image or video — or paste a social URL — and run NeuralViral's AI simulation pipeline to predict your content's viral score before publishing."
+        canonicalPath="/simulate"
+        noindex
+      />
+      <JsonLd data={{
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: "Analyze Viral Potential — NeuralViral",
+        description: "Upload images or videos and run the NeuralViral AI pipeline — TRIBE v2, MiroFish Swarm, and AutoResearch — to predict your content's virality score before publishing.",
+        url: "https://neuralviral.replit.app/simulate",
+      }} />
       {isDemoMode && mode === "single" && (
         <div className="mb-8 p-4 bg-accent/10 border border-accent/20 rounded-xl flex items-start gap-3">
           <Zap className="w-5 h-5 text-accent shrink-0 mt-0.5" />

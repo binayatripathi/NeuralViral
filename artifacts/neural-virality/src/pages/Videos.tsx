@@ -4,9 +4,10 @@ import { Play, X, SkipBack, SkipForward, RotateCcw, Pause, Clock, Film } from "l
 import { useQuery } from "@tanstack/react-query";
 import { CorticalPulse, SwarmIntelligence, CreatorHook, AgencyPitch, ScoreReveal, MindScience } from "../components/videos";
 import { VideoActionButtons } from "../components/VideoActionButtons";
+import PageMeta from "@/components/PageMeta";
+import JsonLd from "@/components/JsonLd";
 
 interface MarketingVideo {
-
   id: string;
   title: string;
   description: string | null;
@@ -51,6 +52,15 @@ const AESTHETIC_COMPONENTS: Record<string, React.ComponentType> = {
   "corporate": AgencyPitch,
   "motion-graphic": ScoreReveal,
   "explainer": MindScience,
+};
+
+const videosPageSchema = {
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  name: "Marketing Videos — NeuralViral",
+  description:
+    "Watch six cinematic AI-generated marketing videos showcasing how NeuralViral predicts viral potential. Each video explores a different aesthetic: neuroscience, data visualization, creator, corporate, motion graphic, and explainer.",
+  url: "https://neuralviral.replit.app/videos",
 };
 
 function AestheticAnimation({ aesthetic, className }: { aesthetic: string; className?: string }) {
@@ -409,96 +419,106 @@ export default function Videos() {
   const videos = data?.videos ?? [];
 
   return (
-    <div className="flex-1 w-full min-h-screen relative overflow-hidden">
-      <div className="absolute inset-0 z-0">
-        <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808008_1px,transparent_1px),linear-gradient(to_bottom,#80808008_1px,transparent_1px)] bg-[size:40px_40px]" />
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[400px] bg-primary/5 rounded-full blur-3xl" />
-      </div>
+    <>
+      <PageMeta
+        title="Marketing Videos"
+        description="Watch six cinematic AI-generated marketing videos showcasing how NeuralViral predicts viral potential before you publish. Each video uses a unique aesthetic: neuroscience, data visualization, creator, corporate, motion graphic, and explainer."
+        canonicalPath="/videos"
+      />
+      <JsonLd data={videosPageSchema} />
 
-      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-24">
-        <div className="mb-12">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5 }}
-          >
-            <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-primary text-sm font-medium mb-5">
-              <Film className="w-4 h-4" />
-              Marketing Videos
-            </span>
-            <h1 className="text-4xl md:text-5xl font-display font-extrabold tracking-tight text-white mb-4">
-              NeuralViral in Motion
-            </h1>
-            <p className="text-muted-foreground text-lg max-w-2xl">
-              Six cinematic marketing compositions showcasing how NeuralViral predicts viral potential before you publish.
-            </p>
-          </motion.div>
+      <div className="flex-1 w-full min-h-screen relative overflow-hidden">
+        <div className="absolute inset-0 z-0">
+          <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808008_1px,transparent_1px),linear-gradient(to_bottom,#80808008_1px,transparent_1px)] bg-[size:40px_40px]" />
+          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[400px] bg-primary/5 rounded-full blur-3xl" />
         </div>
 
-        {isLoading && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div
-                key={i}
-                className="rounded-xl overflow-hidden bg-white/5 border border-white/10 animate-pulse"
-              >
-                <div className="aspect-video bg-white/5" />
-                <div className="p-4 space-y-2">
-                  <div className="h-4 bg-white/5 rounded w-2/3" />
-                  <div className="h-3 bg-white/5 rounded w-1/3" />
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-24">
+          <div className="mb-12">
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5 }}
+            >
+              <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-primary text-sm font-medium mb-5">
+                <Film className="w-4 h-4" />
+                Marketing Videos
+              </span>
+              <h1 className="text-4xl md:text-5xl font-display font-extrabold tracking-tight text-white mb-4">
+                NeuralViral in Motion
+              </h1>
+              <p className="text-muted-foreground text-lg max-w-2xl">
+                Six cinematic marketing compositions showcasing how NeuralViral predicts viral potential before you
+                publish.
+              </p>
+            </motion.div>
+          </div>
+
+          {isLoading && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="rounded-xl overflow-hidden bg-white/5 border border-white/10 animate-pulse"
+                >
+                  <div className="aspect-video bg-white/5" />
+                  <div className="p-4 space-y-2">
+                    <div className="h-4 bg-white/5 rounded w-2/3" />
+                    <div className="h-3 bg-white/5 rounded w-1/3" />
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
 
-        {isError && (
-          <div className="text-center py-24">
-            <p className="text-muted-foreground">Failed to load videos. Please try again.</p>
-          </div>
-        )}
+          {isError && (
+            <div className="text-center py-24">
+              <p className="text-muted-foreground">Failed to load videos. Please try again.</p>
+            </div>
+          )}
 
-        {!isLoading && !isError && (
-          <motion.div
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
-            initial="hidden"
-            animate="visible"
-            variants={{
-              hidden: {},
-              visible: { transition: { staggerChildren: 0.08 } },
-            }}
-          >
-            {videos.map((video) => (
-              <motion.div
-                key={video.id}
-                variants={{
-                  hidden: { opacity: 0, y: 20 },
-                  visible: { opacity: 1, y: 0, transition: { duration: 0.4 } },
-                }}
-              >
-                <VideoCard video={video} onClick={() => setSelectedVideo(video)} />
-              </motion.div>
-            ))}
-          </motion.div>
-        )}
+          {!isLoading && !isError && (
+            <motion.div
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
+              initial="hidden"
+              animate="visible"
+              variants={{
+                hidden: {},
+                visible: { transition: { staggerChildren: 0.08 } },
+              }}
+            >
+              {videos.map((video) => (
+                <motion.div
+                  key={video.id}
+                  variants={{
+                    hidden: { opacity: 0, y: 20 },
+                    visible: { opacity: 1, y: 0, transition: { duration: 0.4 } },
+                  }}
+                >
+                  <VideoCard video={video} onClick={() => setSelectedVideo(video)} />
+                </motion.div>
+              ))}
+            </motion.div>
+          )}
 
-        {!isLoading && videos.length === 0 && (
-          <div className="text-center py-24">
-            <Film className="w-12 h-12 text-white/20 mx-auto mb-4" />
-            <h3 className="text-lg font-semibold text-white/60">No videos yet</h3>
-            <p className="text-white/40 text-sm mt-2">Use the render API to generate the marketing videos.</p>
-          </div>
-        )}
+          {!isLoading && videos.length === 0 && (
+            <div className="text-center py-24">
+              <Film className="w-12 h-12 text-white/20 mx-auto mb-4" />
+              <h3 className="text-lg font-semibold text-white/60">No videos yet</h3>
+              <p className="text-white/40 text-sm mt-2">Use the render API to generate the marketing videos.</p>
+            </div>
+          )}
+        </div>
+
+        <AnimatePresence>
+          {selectedVideo && (
+            <VideoPlayerModal
+              video={selectedVideo}
+              onClose={() => setSelectedVideo(null)}
+            />
+          )}
+        </AnimatePresence>
       </div>
-
-      <AnimatePresence>
-        {selectedVideo && (
-          <VideoPlayerModal
-            video={selectedVideo}
-            onClose={() => setSelectedVideo(null)}
-          />
-        )}
-      </AnimatePresence>
-    </div>
+    </>
   );
 }
