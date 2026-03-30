@@ -88,6 +88,7 @@ export interface SwarmPersona {
   archetype: string;
   reaction: string;
   shareProb: number;
+  reactionType?: string | null;
 }
 
 export interface ContentVariant {
@@ -158,6 +159,8 @@ export interface SimulationResult {
   corticalVertices?: number[] | null;
   /** 24-hour viral cascade timeline from MiroFish swarm simulation */
   cascadeTimeline?: Array<{ hour: number; shares: number; reach: number }> | null;
+  /** Count of each reaction type across all swarm personas */
+  reactionBreakdown?: { [key: string]: number } | null;
   inferenceMode?: SimulationResultInferenceMode;
   tribeRawOutput: SimulationResultTribeRawOutput;
   miroFishRawOutput: SimulationResultMiroFishRawOutput;

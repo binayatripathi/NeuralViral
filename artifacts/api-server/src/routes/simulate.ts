@@ -823,36 +823,26 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     );
   }
 
-  // Normalise MiroFish swarm_personas → frontend schema {name, age, archetype, shareProb, reaction}.
+  // Normalise MiroFish swarm_personas → frontend schema {name, age, archetype, shareProb, reaction, reactionType}.
   // MiroFish returns: {persona, platform, share_probability, sentiment}
-  // Frontend Result.tsx expects: {name, age, archetype, shareProb, reaction}
+  // Frontend expects exactly 20 personas with typed reactions.
   type RawSwarmPersona = {
     persona?: string;
     platform?: string;
     share_probability?: number;
     sentiment?: string;
-    // passthrough if already normalised
     name?: string;
     age?: number;
     archetype?: string;
     shareProb?: number;
     reaction?: string;
+    reactionType?: string;
   };
+
+  type ReactionType = "like" | "comment" | "intent_to_buy" | "question" | "anger" | "share" | "wow" | "scroll_past";
+
   const rawPersonas: RawSwarmPersona[] = (mirofishData as { swarm_personas?: RawSwarmPersona[] }).swarm_personas ?? [];
-  const sentimentReactions: Record<string, string[]> = {
-    positive: [
-      "This is exactly what I needed to see!", "I'm sharing this immediately.", "Genuinely impressed — this hits different.",
-      "Can't stop rewatching this.", "This brand just earned a loyal customer.",
-    ],
-    neutral: [
-      "Interesting concept, I'll think about it.", "Not bad — might check out their site.", "Has potential, just not for me right now.",
-      "Could be something here, will revisit.", "Solid execution, not overly excited.",
-    ],
-    negative: [
-      "Doesn't resonate with me at all.", "I've seen this kind of thing before.", "Skipping — not my vibe.",
-      "Not compelling enough to share.", "Feels generic — nothing new here.",
-    ],
-  };
+
   const ARCHETYPE_AGES: Record<string, number> = {
     "Tech Early Adopter": 28, "Gen-Z Creator": 21, "Urban Professional": 34,
     "Skeptical Parent": 42, "Gaming Streamer": 25, "Fashion Blogger": 27,
@@ -862,23 +852,169 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     "Crypto Native": 27, "Sports Fan": 32, "DIY Maker": 40,
     "Baby Boomer Executive": 58, "Suburban Parent": 44,
   };
+
+  const PLACEHOLDER_ARCHETYPES = Object.keys(ARCHETYPE_AGES);
+
+  const REACTION_TEXT: Record<ReactionType, string[]> = {
+    like: [
+      "Okay this actually slaps — I double-tapped so fast.",
+      "Saved. This is genuinely good content.",
+      "Finally a brand that gets it. Liked and bookmarked.",
+      "Not usually one to engage but this earned a like from me.",
+      "Clean execution, solid vibe. Easy like.",
+    ],
+    comment: [
+      "Dropping a comment because this actually made me stop scrolling.",
+      "This is exactly the kind of content we need more of. Commenting to boost.",
+      "The way this was put together is honestly impressive — had to say something.",
+      "Came for the thumbnail, stayed for the whole thing. Solid work.",
+      "Left a comment just because I felt like the creator deserved the engagement.",
+    ],
+    intent_to_buy: [
+      "Okay I need this in my life. Where do I actually buy it?",
+      "Watched this three times. Already have the tab open. Take my money.",
+      "I wasn't planning on spending today but here we are. Adding to cart.",
+      "This hit different. I'm checking out right after this.",
+      "100% converting on this. Exactly what I've been looking for.",
+    ],
+    question: [
+      "Wait — does this actually work or is this just marketing?",
+      "Curious what the actual price point is — anyone know?",
+      "Is this available outside the US? Asking for a friend (me).",
+      "How long does it take to see results with something like this?",
+      "Genuinely interested — is there a trial or sample I can try first?",
+    ],
+    anger: [
+      "This feels manipulative. Hard pass.",
+      "Another brand using this exact same playbook. So tired of it.",
+      "Who approved this? It's tone-deaf and out of touch.",
+      "The audacity of this ad is actually kind of impressive in the worst way.",
+      "Blocked. I'm done seeing this kind of thing in my feed.",
+    ],
+    share: [
+      "Sending this to literally everyone I know right now.",
+      "Already forwarded this to my group chat. This needs to spread.",
+      "Resharing because more people need to see this. You're welcome.",
+      "Shared to my story — my followers will love this.",
+      "This is the rare piece of content I actually want to put my name on by sharing.",
+    ],
+    wow: [
+      "Wait WHAT. I did not expect that. Absolutely not.",
+      "My jaw dropped. I've replayed this like five times.",
+      "This broke my brain in the best possible way.",
+      "No way this is real. I'm stunned.",
+      "Okay that ending was genuinely unexpected. Whoa.",
+    ],
+    scroll_past: [
+      "Eh — not really for me. Moving on.",
+      "Seen something like this before. Scrolling.",
+      "Doesn't feel relevant right now.",
+      "Not compelling enough to stop for.",
+      "Nothing here grabbed me. Next.",
+    ],
+  };
+
+  // Sentiment → base weighted reaction type probabilities
+  const SENTIMENT_REACTION_WEIGHTS: Record<string, Record<ReactionType, number>> = {
+    positive: { like: 0.30, comment: 0.15, intent_to_buy: 0.20, question: 0.10, anger: 0.01, share: 0.12, wow: 0.10, scroll_past: 0.02 },
+    neutral:  { like: 0.15, comment: 0.15, intent_to_buy: 0.10, question: 0.15, anger: 0.05, share: 0.05, wow: 0.05, scroll_past: 0.30 },
+    negative: { like: 0.02, comment: 0.10, intent_to_buy: 0.02, question: 0.08, anger: 0.40, share: 0.03, wow: 0.05, scroll_past: 0.30 },
+  };
+
+  // Archetype-specific modifiers that boost certain reaction types (additive deltas)
+  const ARCHETYPE_REACTION_MODS: Record<string, Partial<Record<ReactionType, number>>> = {
+    "Deal Hunter":               { intent_to_buy: +0.20, question: +0.10, scroll_past: -0.10 },
+    "Small Business Owner":      { intent_to_buy: +0.15, question: +0.10 },
+    "Baby Boomer Executive":     { intent_to_buy: +0.10, scroll_past: +0.10 },
+    "Suburban Parent":           { intent_to_buy: +0.08, question: +0.08 },
+    "Gen-Z Creator":             { share: +0.20, wow: +0.10, scroll_past: -0.10 },
+    "Gaming Streamer":           { wow: +0.15, share: +0.10, comment: +0.05 },
+    "Fashion Blogger":           { share: +0.18, wow: +0.08, like: +0.05 },
+    "Crypto Native":             { wow: +0.12, anger: +0.08, share: +0.10 },
+    "Political Activist":        { anger: +0.15, share: +0.12, comment: +0.08 },
+    "Skeptical Parent":          { anger: +0.10, question: +0.12, scroll_past: +0.08 },
+    "Rural Traditionalist":      { anger: +0.08, scroll_past: +0.12 },
+    "Urban Professional":        { like: +0.08, comment: +0.08 },
+    "Health Professional":       { question: +0.15, like: +0.05 },
+    "Eco-Conscious Millennial":  { like: +0.08, share: +0.10, anger: +0.05 },
+    "Tech Early Adopter":        { wow: +0.10, like: +0.08, intent_to_buy: +0.08 },
+    "Fitness Enthusiast":        { like: +0.10, share: +0.08 },
+    "Food and Culture Writer":   { comment: +0.12, share: +0.08, wow: +0.05 },
+    "College Student":           { wow: +0.08, share: +0.10, scroll_past: +0.05 },
+    "Sports Fan":                { like: +0.08, wow: +0.08, share: +0.05 },
+    "DIY Maker":                 { question: +0.12, intent_to_buy: +0.10 },
+  };
+
   function pickRandom<T>(arr: T[], seed: number): T {
     return arr[Math.abs(seed) % arr.length];
   }
-  const swarmPersonas = rawPersonas.map((p, i) => {
-    if (p.name && p.shareProb !== undefined) return p; // already normalised
+
+  function pickReactionType(sentiment: string, archetype: string, seed: number): ReactionType {
+    const base = SENTIMENT_REACTION_WEIGHTS[sentiment] ?? SENTIMENT_REACTION_WEIGHTS.neutral;
+    const mods = ARCHETYPE_REACTION_MODS[archetype] ?? {};
+    // Apply archetype modifiers on top of base weights
+    const blended: Record<ReactionType, number> = { ...base };
+    for (const [type, delta] of Object.entries(mods) as [ReactionType, number][]) {
+      blended[type] = Math.max(0, (blended[type] ?? 0) + delta);
+    }
+    const entries = Object.entries(blended) as [ReactionType, number][];
+    // deterministic weighted pick using seed
+    const hash = Math.abs(seed * 2654435761) % 10000;
+    const total = entries.reduce((s, [, w]) => s + w, 0);
+    let cumulative = 0;
+    for (const [type, weight] of entries) {
+      cumulative += (weight / total) * 10000;
+      if (hash < cumulative) return type;
+    }
+    return "scroll_past";
+  }
+
+  const normalisePersona = (p: RawSwarmPersona, i: number) => {
+    if (p.name && p.shareProb !== undefined && p.reactionType) return p as Required<RawSwarmPersona>;
     const sentiment = p.sentiment ?? "neutral";
-    const reactionPool = sentimentReactions[sentiment] ?? sentimentReactions.neutral;
-    const archetype = p.persona ?? "Social User";
+    const archetype = p.persona ?? pickRandom(PLACEHOLDER_ARCHETYPES, i * 13 + 7);
+    const reactionType = pickReactionType(sentiment, archetype, i * 17 + 5);
     return {
-      name: `Agent-${String(i + 1).padStart(3, "0")}`,
-      age: ARCHETYPE_AGES[archetype] ?? 30,
+      name: p.name ?? `Agent-${String(i + 1).padStart(3, "0")}`,
+      age: p.age ?? (ARCHETYPE_AGES[archetype] ?? 30),
       archetype,
-      shareProb: Number(p.share_probability ?? 0.4),
-      reaction: pickRandom(reactionPool, i * 7 + 3),
+      shareProb: Number(p.shareProb ?? p.share_probability ?? 0.4),
+      reaction: p.reaction ?? pickRandom(REACTION_TEXT[reactionType], i * 7 + 3),
+      reactionType,
     };
-  });
-  const avgShareProb = swarmPersonas.reduce((s: number, p) => s + Number((p as { shareProb: number }).shareProb ?? 0.4), 0) / Math.max(swarmPersonas.length, 1);
+  };
+
+  // Ensure exactly 20 personas — slice if more, pad with placeholders if fewer
+  const TARGET_COUNT = 20;
+  let swarmPersonas = rawPersonas.slice(0, TARGET_COUNT).map(normalisePersona);
+  if (swarmPersonas.length < TARGET_COUNT) {
+    const overallSentimentScore = Number((mirofishData as { sentiment_score?: number }).sentiment_score ?? 0.65);
+    const padSentiment = overallSentimentScore >= 0.65 ? "positive" : overallSentimentScore >= 0.4 ? "neutral" : "negative";
+    while (swarmPersonas.length < TARGET_COUNT) {
+      const i = swarmPersonas.length;
+      const archetype = pickRandom(PLACEHOLDER_ARCHETYPES, i * 31 + 11);
+      const reactionType = pickReactionType(padSentiment, archetype, i * 23 + 9);
+      swarmPersonas.push({
+        name: `Agent-${String(i + 1).padStart(3, "0")}`,
+        age: ARCHETYPE_AGES[archetype] ?? 30,
+        archetype,
+        shareProb: 0.3 + (((i * 37 + 13) % 100) / 100) * 0.5,
+        reaction: pickRandom(REACTION_TEXT[reactionType], i * 7 + 3),
+        reactionType,
+      });
+    }
+  }
+
+  // Compute reaction breakdown
+  const reactionBreakdown: Record<ReactionType, number> = {
+    like: 0, comment: 0, intent_to_buy: 0, question: 0, anger: 0, share: 0, wow: 0, scroll_past: 0,
+  };
+  for (const p of swarmPersonas) {
+    const rt = (p.reactionType as ReactionType) ?? "scroll_past";
+    reactionBreakdown[rt] = (reactionBreakdown[rt] ?? 0) + 1;
+  }
+
+  const avgShareProb = swarmPersonas.reduce((s: number, p) => s + Number(p.shareProb ?? 0.4), 0) / Math.max(swarmPersonas.length, 1);
 
   // cortical_vertices from TRIBE — persist in output for future vertex-level visualization.
   const corticalVertices = (tribeData.cortical_vertices ?? null) as number[] | null;
@@ -894,6 +1030,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     corticalVertices,
     numVertices: Number(tribeData.num_vertices ?? (corticalVertices?.length ?? 0)),
     swarmPersonas,
+    reactionBreakdown,
     cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
     contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
     tribeRawOutput: tribeData,

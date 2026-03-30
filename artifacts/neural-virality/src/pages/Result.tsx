@@ -24,6 +24,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { VideoGeneratorPanel } from "@/components/VideoGeneratorPanel";
+import { MiroFishTank } from "@/components/MiroFishTank";
+import { ReactionBreakdownPanel, AudienceReactionsInline } from "@/components/ReactionBreakdownPanel";
+import type { ReactionType } from "@/components/ReactionBreakdownPanel";
 
 const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   visual: "#818cf8",
@@ -619,6 +622,7 @@ export default function Result() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
+  const [visibleFishCount, setVisibleFishCount] = useState(0);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
   const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string } } | null>(null);
   const autoResearchMutation = useRunAutoResearchIteration();
@@ -653,6 +657,36 @@ export default function Result() {
     queryFn: () => fetchPublishedVariants(params.id ?? ""),
     enabled: !!params.id && isAuthenticated,
   });
+
+  // Progressive fish reveal:
+  // Phase 1: while page data is loading, run a synthetic 0→20 fish timer over ~6s to animate the tank
+  // Phase 2: when data arrives, do a final progressive reveal with real fish data
+  useEffect(() => {
+    if (isLoading) {
+      // Synthetic reveal during simulation (0→20 fish over ~6 seconds while backend is running)
+      setVisibleFishCount(0);
+      let count = 0;
+      const iv = setInterval(() => {
+        count++;
+        setVisibleFishCount(count);
+        if (count >= 20) clearInterval(iv);
+      }, 300);
+      return () => clearInterval(iv);
+    }
+    if (data?.result?.swarmPersonas?.length) {
+      // Real data arrived — reset and reveal real fish
+      const total = Math.min(data.result.swarmPersonas.length, 20);
+      setVisibleFishCount(0);
+      let count = 0;
+      const iv = setInterval(() => {
+        count++;
+        setVisibleFishCount(count);
+        if (count >= total) clearInterval(iv);
+      }, 150);
+      return () => clearInterval(iv);
+    }
+    return undefined;
+  }, [isLoading, data?.result?.swarmPersonas?.length]);
 
   const handleAutoResearchIterate = async () => {
     if (!params.id) return;
@@ -692,10 +726,42 @@ export default function Result() {
     window.print();
   };
 
+  // Synthetic placeholder personas shown while simulation is loading
+  const PLACEHOLDER_PERSONAS = Array.from({ length: 20 }, (_, i) => ({
+    name: `Agent-${String(i + 1).padStart(3, "0")}`,
+    age: 25 + (i % 30),
+    archetype: ["Tech Early Adopter","Gen-Z Creator","Urban Professional","Skeptical Parent","Gaming Streamer","Fashion Blogger","Deal Hunter","College Student","Fitness Enthusiast","Eco-Conscious Millennial","Small Business Owner","Political Activist","Health Professional","Rural Traditionalist","Food and Culture Writer","Crypto Native","Sports Fan","DIY Maker","Baby Boomer Executive","Suburban Parent"][i],
+    shareProb: 0.25 + (((i * 37 + 13) % 100) / 100) * 0.55,
+    reaction: "Analyzing…",
+    reactionType: (["like","comment","intent_to_buy","question","anger","share","wow","scroll_past"] as ReactionType[])[i % 8],
+  }));
+
   if (isLoading) {
     return (
-      <div className="flex-1 flex items-center justify-center min-h-[50vh]">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
+        <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
+          <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
+            <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
+          </Link>
+        </div>
+        <Card className="border-white/10 bg-white/5">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Users className="w-5 h-5 text-accent" />
+              MiroFish Swarm Aquarium
+            </CardTitle>
+            <CardDescription>
+              Simulating 20 AI personas — watch them enter the tank as each agent is resolved…
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <MiroFishTank
+              personas={PLACEHOLDER_PERSONAS}
+              visibleCount={visibleFishCount}
+              isLoading={true}
+            />
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -857,6 +923,14 @@ export default function Result() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Audience Reactions inline */}
+                  {res.reactionBreakdown && (
+                    <div className="mt-4 pt-4 border-t border-white/10">
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Audience Reactions</p>
+                      <AudienceReactionsInline breakdown={res.reactionBreakdown as Partial<Record<ReactionType, number>>} />
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             </motion.div>
@@ -1008,37 +1082,35 @@ export default function Result() {
             </Card>
           </motion.div>
 
-          {/* Swarm Personas */}
+          {/* MiroFish Aquarium */}
           <motion.div variants={itemVariants}>
             <Card className="border-white/10 bg-white/5">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <Users className="w-5 h-5 text-accent" />
-                  MiroFish Swarm Reactions
+                  MiroFish Swarm Aquarium
                 </CardTitle>
-                <CardDescription>Simulated organic audience engagement across {res.swarmPersonas.length} AI personas</CardDescription>
+                <CardDescription>
+                  20 AI personas swimming in real-time — hover a fish to see their reaction. Fish size = share probability.
+                </CardDescription>
               </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {res.swarmPersonas.map((p, i) => (
-                    <div key={i} className="bg-black/30 border border-white/5 p-4 rounded-xl">
-                      <div className="flex justify-between items-start mb-2">
-                        <div>
-                          <h4 className="font-bold text-white text-sm">
-                            {p.name} <span className="text-muted-foreground font-normal">({p.age})</span>
-                          </h4>
-                          <p className="text-xs text-accent mt-0.5">{p.archetype}</p>
-                        </div>
-                        <div className="text-right shrink-0 ml-2">
-                          <span className="text-xs font-bold text-white">{(p.shareProb * 100).toFixed(0)}%</span>
-                          <span className="text-[10px] text-muted-foreground block">Share Prob</span>
-                        </div>
-                      </div>
-                      <p className="text-sm text-gray-300 italic">"{p.reaction}"</p>
-                      <Progress value={p.shareProb * 100} className="h-1 mt-3 bg-white/10 [&>div]:bg-accent" />
-                    </div>
-                  ))}
-                </div>
+              <CardContent className="space-y-6">
+                <MiroFishTank
+                  personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
+                  visibleCount={visibleFishCount}
+                  isLoading={visibleFishCount < res.swarmPersonas.length}
+                />
+
+                {/* Reaction Breakdown */}
+                {res.reactionBreakdown && visibleFishCount > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">Audience Reaction Breakdown</p>
+                    <ReactionBreakdownPanel
+                      breakdown={res.reactionBreakdown as Partial<Record<ReactionType, number>>}
+                      personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
+                    />
+                  </div>
+                )}
               </CardContent>
             </Card>
           </motion.div>
