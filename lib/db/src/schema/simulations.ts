@@ -126,6 +126,18 @@ export const userCalibrationTable = pgTable("user_calibration", {
 export type UserCalibration = typeof userCalibrationTable.$inferSelect;
 export type InsertUserCalibration = typeof userCalibrationTable.$inferInsert;
 
+// Comparison sessions — links multiple simulations for side-by-side analysis
+export const comparisonSessionsTable = pgTable("comparison_sessions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id"),
+  simulationIds: jsonb("simulation_ids").notNull(), // string[]
+  labels: jsonb("labels"), // optional user-provided labels for each video
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type ComparisonSession = typeof comparisonSessionsTable.$inferSelect;
+export type InsertComparisonSession = typeof comparisonSessionsTable.$inferInsert;
+
 // Marketing videos table — stores metadata for rendered NeuralVirality promo MP4s
 export const marketingVideosTable = pgTable("marketing_videos", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

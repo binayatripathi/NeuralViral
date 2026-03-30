@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { authRouter } from "./auth";
 import { stripeRouter } from "./stripe";
 import { simulateRouter } from "./simulate";
+import { compareRouter } from "./compare";
 import { postizRouter, pollPublishedPosts } from "./postiz";
 import { videosRouter } from "./videos";
 import storageRouter from "./storage";
@@ -33,6 +34,9 @@ router.use("/", stripeRouter);
 
 // Simulation routes (upload, simulate, simulations, usage)
 router.use("/", simulateRouter);
+
+// Comparison routes
+router.use("/", compareRouter);
 
 // Postiz publishing routes
 router.use("/", postizRouter);

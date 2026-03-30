@@ -367,6 +367,13 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
 });
 
 // ─── Simulation Pipeline ────────────────────────────────────────────────────
+export async function runSimulationPipelineExport(
+  simulationId: string,
+  uploadId: string,
+): Promise<void> {
+  return runSimulationPipeline(simulationId, uploadId);
+}
+
 async function runSimulationPipeline(
   simulationId: string,
   uploadId: string,

@@ -556,6 +556,9 @@ export default function Result() {
   const shareToken = typeof window !== "undefined"
     ? (new URLSearchParams(window.location.search)).get("token") ?? undefined
     : undefined;
+  const comparisonId = typeof window !== "undefined"
+    ? (new URLSearchParams(window.location.search)).get("comparisonId") ?? undefined
+    : undefined;
   const { data, isLoading, error } = useGetSimulationResult(params.id || "", shareToken ? { token: shareToken } : undefined);
   const { isAuthenticated } = useAuth();
   const { data: usageData } = useGetUsage();
@@ -669,9 +672,17 @@ export default function Result() {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
         <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
-          <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
-            <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
-          </Link>
+          <div className="flex items-center gap-3">
+            {comparisonId ? (
+              <Link href={`/compare/${comparisonId}`} className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
+                <ArrowLeft className="w-4 h-4 mr-2" /> Back to Comparison
+              </Link>
+            ) : (
+              <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
+                <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
+              </Link>
+            )}
+          </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
               {data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}

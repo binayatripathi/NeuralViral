@@ -112,6 +112,25 @@ Without it (development), deterministic demo results are returned.
 - **Real-World Performance**: When real data is available, a "Real-World Performance" section appears on each published variant card showing side-by-side predicted vs actual metrics with color-coded deltas and plain-language verdicts.
 - **Calibration**: After real data arrives, a per-user calibration profile is built from all published simulations. New simulations apply the calibration offsets to displayed scores. A "Calibration Confidence" badge shows how many real campaigns back the adjustment.
 
+## Multi-Video Comparison (Task 17)
+
+Users can compare 2–3 videos side-by-side on the Simulate page.
+
+- **Mode toggle** on `/simulate`: "Analyze 1 Video" (default) or "Compare up to 3 Videos" (requires auth)
+- **Comparison mode UI**: Paste 2–3 URLs in URL slots; optional 3rd slot via "+ Add a 3rd video" button
+- **Parallel simulation**: `POST /api/compare` accepts `uploadIds[]` (2–3), creates a `comparison_sessions` record, and fires simulations in parallel
+- **Comparison dashboard**: `/compare/:comparisonId` polls all simulations, shows:
+  - Progress cards while running
+  - Metric cards per video (NVS, CTR, Share Prob, Velocity, Sentiment) once complete
+  - Overlaid radar chart for all videos on the same axes
+  - Per-metric winner row with trophy icon highlighting the best video per metric
+  - Overall recommendation callout with composite virality score analysis
+- **Individual report links**: Each video card links via `/results/:id?comparisonId=<id>`
+- **Back to Comparison breadcrumb**: On Result pages opened from a comparison, the nav link becomes "Back to Comparison"
+
+New DB table: `comparison_sessions` (id, userId, simulationIds JSONB, labels JSONB, createdAt)
+New API routes: `POST /api/compare`, `GET /api/compare/:id`
+
 ## Video Gallery
 
 The `/videos` page shows 6 NeuralVirality marketing video compositions:
