@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { UploadCloud, Link as LinkIcon, ArrowRight, CheckCircle2, Zap, Brain, Cpu, Sparkles, GitCompareArrows, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,7 @@ export default function Simulate() {
   const [inputType, setInputType] = useState<"file" | "url">("file");
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
+  const [userDescription, setUserDescription] = useState("");
   
   const [step, setStep] = useState<"input" | "uploading" | "simulating">("input");
   const [simulationId, setSimulationId] = useState<string | null>(null);
@@ -184,7 +186,7 @@ export default function Simulate() {
       }
 
       setStep("simulating");
-      const simRes = await runMutation.mutateAsync({ data: { uploadId } });
+      const simRes = await runMutation.mutateAsync({ data: { uploadId, userDescription: userDescription.trim() || undefined } });
       setSimulationId(simRes.simulationId);
 
     } catch (err: unknown) {
@@ -395,7 +397,22 @@ export default function Simulate() {
                     </div>
                   )}
 
-                  <div className="mt-10 flex justify-center border-t border-white/5 pt-8">
+                  {/* Optional user description */}
+                  <div className="mt-8 max-w-xl mx-auto space-y-2">
+                    <label className="block text-sm font-medium text-muted-foreground">
+                      Describe your content <span className="text-muted-foreground/60 font-normal">(optional)</span>
+                    </label>
+                    <Textarea
+                      placeholder="Topic, audience, goal — e.g. 'Product launch for eco-friendly water bottles targeting fitness enthusiasts aged 25-35, goal is brand awareness'"
+                      value={userDescription}
+                      onChange={(e) => setUserDescription(e.target.value)}
+                      rows={3}
+                      className="bg-black/20 border-white/20 text-white placeholder:text-muted-foreground/50 resize-none focus-visible:ring-primary/50"
+                    />
+                    <p className="text-xs text-muted-foreground">Helps the AI tailor its analysis to your specific content and audience.</p>
+                  </div>
+
+                  <div className="mt-8 flex justify-center border-t border-white/5 pt-8">
                     <Button 
                       size="lg" 
                       onClick={handleStart}

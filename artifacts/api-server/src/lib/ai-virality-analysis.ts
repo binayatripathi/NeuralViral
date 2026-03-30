@@ -28,6 +28,8 @@
 
 import { openai } from "./ai-client";
 import { validatePublicUrl } from "./urlValidator";
+import fs from "fs";
+import path from "path";
 
 export interface TribeOutput {
   brainRegions: Array<{ name: string; score: number; category: string }>;
@@ -543,4 +545,171 @@ export async function generateAIViralityAnalysis(
       contentVariants: addScoreDeltasToVariants(fallback.contentVariants, fallback.neuralViralityScore),
     };
   }
+}
+
+// ─── Vision Analysis ─────────────────────────────────────────────────────────
+
+/**
+ * Derive MIME type from enum content type + file extension.
+ */
+function mimeTypeFromEnum(contentTypeEnum: string, filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const extMap: Record<string, string> = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo",
+    ".webm": "video/webm", ".mkv": "video/x-matroska",
+  };
+  if (extMap[ext]) return extMap[ext];
+  if (contentTypeEnum === "video") return "video/mp4";
+  if (contentTypeEnum === "image") return "image/jpeg";
+  return "application/octet-stream";
+}
+
+export async function analyzeContentWithVision(
+  filePath: string,
+  contentTypeEnum: string,
+): Promise<string | null> {
+  if (!openai) return null;
+  if (!fs.existsSync(filePath)) return null;
+
+  // contentTypeEnum is the stored enum value: "image" | "video" | "audio" | "url"
+  const isVideo = contentTypeEnum === "video";
+  const isImage = contentTypeEnum === "image";
+
+  if (!isVideo && !isImage) return null;
+
+  const VISION_PROMPT = `You are a media content analyst. Analyze this content and describe:
+1. What you see (objects, people, setting, text overlays, colors, visual style)
+2. The apparent subject/topic and target audience
+3. The emotional tone and energy level
+4. Any call-to-action, branding elements, or key messages visible
+5. Content quality, production style, and notable visual techniques
+
+Be specific and detailed. This analysis will be used to predict content virality.`;
+
+  try {
+    if (isImage) {
+      const imageBuffer = fs.readFileSync(filePath);
+      const base64 = imageBuffer.toString("base64");
+      const mimeType = mimeTypeFromEnum(contentTypeEnum, filePath);
+
+      const response = await openai.chat.completions.create({
+        model: "gpt-4o",
+        max_tokens: 800,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: VISION_PROMPT },
+              {
+                type: "image_url",
+                image_url: { url: `data:${mimeType};base64,${base64}`, detail: "high" },
+              },
+            ],
+          },
+        ],
+      });
+
+      return response.choices[0]?.message?.content?.trim() ?? null;
+    }
+
+    if (isVideo) {
+      // Try to extract frames using ffmpeg — 5 evenly-spaced frames based on video duration
+      let frames: string[] = [];
+
+      try {
+        const { spawnSync } = await import("child_process");
+        const tmpDir = `/tmp/nv_frames_${Date.now()}`;
+        fs.mkdirSync(tmpDir, { recursive: true });
+
+        // Get video duration using execFile-style spawnSync (no shell interpolation)
+        let duration = 0;
+        try {
+          const probeResult = spawnSync("ffprobe", [
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            filePath,
+          ], { timeout: 10000, encoding: "utf8" });
+          duration = parseFloat(probeResult.stdout?.trim() ?? "") || 0;
+        } catch { /* ignore, fallback */ }
+
+        if (duration > 0) {
+          // Extract 5 evenly-spaced frames using timestamp-based seeking (arg-array, no shell)
+          const frameCount = 5;
+          const interval = duration / (frameCount + 1);
+          for (let i = 1; i <= frameCount; i++) {
+            const ts = (interval * i).toFixed(2);
+            const outFile = path.join(tmpDir, `frame_${String(i).padStart(2, "0")}.jpg`);
+            try {
+              spawnSync("ffmpeg", [
+                "-ss", ts,
+                "-i", filePath,
+                "-frames:v", "1",
+                "-q:v", "2",
+                outFile,
+                "-y",
+              ], { timeout: 15000 });
+            } catch { /* skip this frame */ }
+          }
+        } else {
+          // Fallback: extract first 5 frames if duration unknown
+          const outPattern = path.join(tmpDir, "frame_%02d.jpg");
+          spawnSync("ffmpeg", [
+            "-i", filePath,
+            "-frames:v", "5",
+            "-q:v", "2",
+            outPattern,
+            "-y",
+          ], { timeout: 30000 });
+        }
+
+        const frameFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith(".jpg")).sort();
+        frames = frameFiles.map((f) => {
+          const buf = fs.readFileSync(path.join(tmpDir, f));
+          return buf.toString("base64");
+        });
+
+        // Cleanup (arg-array, no shell)
+        try { spawnSync("rm", ["-rf", tmpDir]); } catch { /* ignore */ }
+      } catch (ffmpegErr) {
+        console.warn("[NeuralViral] ffmpeg frame extraction failed:", ffmpegErr instanceof Error ? ffmpegErr.message : String(ffmpegErr));
+      }
+
+      if (frames.length === 0) {
+        // No frames extracted — return a minimal analysis without vision
+        return null;
+      }
+
+      // Build message with multiple frames
+      const imageContents = frames.slice(0, 5).map((b64) => ({
+        type: "image_url" as const,
+        image_url: { url: `data:image/jpeg;base64,${b64}`, detail: "low" as const },
+      }));
+
+      const response = await openai.chat.completions.create({
+        model: "gpt-4o",
+        max_tokens: 900,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `${VISION_PROMPT}\n\nThese are ${frames.length} key frames sampled from the video. Analyze the video as a whole based on these frames.`,
+              },
+              ...imageContents,
+            ],
+          },
+        ],
+      });
+
+      return response.choices[0]?.message?.content?.trim() ?? null;
+    }
+  } catch (err) {
+    console.warn("[NeuralViral] Vision analysis GPT-4o call failed:", err instanceof Error ? err.message : String(err));
+  }
+
+  return null;
 }

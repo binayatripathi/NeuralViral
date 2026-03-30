@@ -13,6 +13,7 @@ import {
   runContentSummaryStage,
   deterministicContentSummaryFallback,
   fetchUrlMetadata,
+  analyzeContentWithVision,
   type TribeOutput,
   type MiroFishOutput,
   type ContentSummary,
@@ -148,6 +149,61 @@ async function checkAndIncrementUsage(userId: string): Promise<{ allowed: boolea
   return { allowed: true };
 }
 
+// Serve uploaded file content (auth-gated, owner-only)
+simulateRouter.get("/uploads/:uploadId/file", async (req: Request, res: Response) => {
+  try {
+    if (!req.isAuthenticated()) {
+      res.status(401).json({ error: "Login required" });
+      return;
+    }
+
+    const [upload] = await db
+      .select()
+      .from(uploadsTable)
+      .where(eq(uploadsTable.id, req.params.uploadId));
+
+    if (!upload || !upload.filePath) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+
+    // Ownership check
+    if (upload.userId !== req.user?.id) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+
+    if (!fs.existsSync(upload.filePath)) {
+      res.status(410).json({ error: "File no longer available" });
+      return;
+    }
+
+    // Derive a proper MIME type from the file extension
+    const ext = upload.filename ? path.extname(upload.filename).toLowerCase() : "";
+    const extMimeMap: Record<string, string> = {
+      ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+      ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+      ".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo",
+      ".webm": "video/webm", ".mkv": "video/x-matroska",
+      ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
+    };
+    const mimeType = extMimeMap[ext] ?? (
+      upload.contentType === "video" ? "video/mp4" :
+      upload.contentType === "image" ? "image/jpeg" :
+      upload.contentType === "audio" ? "audio/mpeg" :
+      "application/octet-stream"
+    );
+    res.setHeader("Content-Type", mimeType);
+    res.setHeader("Content-Disposition", `inline; filename="${upload.filename || "content"}"`);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    const stream = fs.createReadStream(upload.filePath);
+    stream.pipe(res);
+  } catch (err) {
+    console.error("Serve upload file error:", err);
+    res.status(500).json({ error: "Failed to serve file" });
+  }
+});
+
 // Start simulation
 simulateRouter.post("/simulate", async (req: Request, res: Response) => {
   try {
@@ -156,6 +212,7 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       isDemo?: boolean;
       demo?: boolean;
       goal?: "virality" | "ctr" | "recall";
+      userDescription?: string;
     };
     const uploadId = body.uploadId ?? "";
 
@@ -234,7 +291,10 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
     }
 
     const goal = (["virality", "ctr", "recall"].includes(body.goal ?? "")) ? (body.goal as OptimizationGoal) : "virality";
-    runSimulationPipeline(simulation.id, resolvedUploadId, goal).catch((err) => {
+    const userDescription = typeof body.userDescription === "string" && body.userDescription.trim()
+      ? body.userDescription.trim()
+      : undefined;
+    runSimulationPipeline(simulation.id, resolvedUploadId, goal, userDescription).catch((err) => {
       console.error(`Simulation ${simulation.id} pipeline error:`, err);
     });
 
@@ -272,6 +332,8 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
       .from(uploadsTable)
       .where(eq(uploadsTable.id, sim.uploadId));
 
+    // Include uploadId so the client can build an upload file URL for media with a filePath
+    const hasUploadedFile = !!(upload?.filePath && upload.filePath.length > 0);
     res.json({
       id: sim.id,
       status: sim.status,
@@ -279,6 +341,7 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
       contentType: upload?.contentType ?? "unknown",
       filename: upload?.filename ?? null,
       url: upload?.url ?? null,
+      uploadId: hasUploadedFile ? sim.uploadId : null,
       shareToken: sim.shareToken ?? null,
       result: sim.result ?? null,
     });
@@ -493,6 +556,7 @@ async function runSimulationPipeline(
   simulationId: string,
   uploadId: string,
   goal: OptimizationGoal = "virality",
+  userDescription?: string,
 ): Promise<void> {
   const updateStatus = async (
     status: string,
@@ -535,13 +599,33 @@ async function runSimulationPipeline(
     // TRIBE_ENDPOINT_URL must also be set; MODAL_TOKEN_ID alone is not enough (endpoints need deployment).
 
     let modalFailed = false;
-    let pipelineContentDescription: string | null = null;
+    let pipelineContentDescription: string | null = userDescription ?? null;
+    let visionAnalysisExcerpt: string | null = null;
+
+    // Run computer-vision analysis when a real file was uploaded (not demo, not URL-only)
+    if (!isDemo && upload?.filePath && upload.filePath.length > 0) {
+      try {
+        await updateStatus("running_vision", 8, "Vision Analysis: Analyzing uploaded content with GPT-4o…");
+        const visionDesc = await analyzeContentWithVision(upload.filePath, upload.contentType);
+        if (visionDesc) {
+          visionAnalysisExcerpt = visionDesc.slice(0, 600);
+          // Combine user description + vision analysis into pipeline context
+          pipelineContentDescription = userDescription
+            ? `${userDescription}\n\nVision Analysis:\n${visionDesc}`
+            : visionDesc;
+          console.log(`[NeuralViral] Vision analysis complete for ${simulationId} (${visionDesc.length} chars)`);
+        }
+      } catch (visionErr) {
+        console.warn(`[NeuralViral] Vision analysis failed, continuing without it:`, visionErr instanceof Error ? visionErr.message : String(visionErr));
+      }
+    }
+
     if (process.env.MODAL_TOKEN_ID && process.env.TRIBE_ENDPOINT_URL && upload && !isDemo) {
       try {
         await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
         await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
         await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
-        result = await callModalServices(upload);
+        result = await callModalServices(upload, pipelineContentDescription);
         inferenceMode = "gpu";
       } catch (modalErr) {
         const reason = modalErr instanceof Error ? modalErr.message : String(modalErr);
@@ -557,9 +641,12 @@ async function runSimulationPipeline(
         } else {
           await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
         }
-        pipelineContentDescription = contentUrl ? await fetchUrlMetadata(contentUrl).catch(() => null) : null;
+        // Only fetch URL metadata if we don't already have content description from vision/user
+        if (!pipelineContentDescription && contentUrl) {
+          pipelineContentDescription = await fetchUrlMetadata(contentUrl).catch(() => null);
+        }
         if (pipelineContentDescription) {
-          console.log(`[NeuralViral] Fetched URL metadata for ${contentUrl}:`, pipelineContentDescription.slice(0, 200));
+          console.log(`[NeuralViral] Pipeline content description:`, pipelineContentDescription.slice(0, 200));
         }
         const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl, pipelineContentDescription);
         await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
@@ -635,6 +722,8 @@ async function runSimulationPipeline(
         contentSummary: enrichedSummary,
         contentVariants: enrichAndSortVariants(rawVariants, baseScore, brainRegions, goal),
         optimizationGoal: goal,
+        ...(visionAnalysisExcerpt ? { visionAnalysis: visionAnalysisExcerpt } : {}),
+        ...(userDescription ? { userDescription } : {}),
       };
     }
 
@@ -734,7 +823,7 @@ async function readFileAsBase64(filePath: string): Promise<string | null> {
   }
 }
 
-async function callModalServices(upload: UploadRecord): Promise<Record<string, unknown>> {
+async function callModalServices(upload: UploadRecord, contentDescription?: string | null): Promise<Record<string, unknown>> {
   const axios = (await import("axios")).default;
 
   // Endpoint URLs must be set explicitly as environment variables after modal deploy.
@@ -765,6 +854,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     file_b64,
     url: file_b64 ? null : (upload.url ?? null),
     content_type: upload.contentType,
+    ...(contentDescription ? { content_description: contentDescription } : {}),
   };
 
   // Stage 1: TRIBE v2 cortical encoding
@@ -787,7 +877,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   const mirofishPayload = {
     ...payload,
     tribe_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
-    content_description: `${upload.contentType} advertisement`,
+    content_description: contentDescription ?? `${upload.contentType} content`,
   };
   try {
     const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 180_000 });
@@ -810,6 +900,7 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     share_probability: Number((mirofishData as { share_probability?: number }).share_probability ?? 0.4),
     swarm_reactions: swarmReactions,
     num_variants: 3,
+    ...(contentDescription ? { content_description: contentDescription } : {}),
   };
   let autoData: Record<string, unknown>;
   try {

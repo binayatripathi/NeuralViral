@@ -59,15 +59,15 @@ function scoreToColorCss(score: number): string {
 
 // Approximate 3D anatomical positions, normalized to radius ~1.2
 const REGION_3D_COORDS: Record<string, [number, number, number]> = {
-  "Prefrontal Cortex":  [0.0,  0.5,  1.0],
-  "Insula":             [-0.7, 0.1,  0.2],
-  "Nucleus Accumbens":  [-0.3, -0.2, 0.5],
-  "Hippocampus":        [-0.5, -0.5, -0.2],
-  "Amygdala":           [-0.6, -0.4, 0.1],
-  "Superior Temporal":  [-0.9, -0.1, -0.2],
-  "Fusiform Gyrus":     [-0.6, -0.6, -0.6],
-  "V1/V2 Visual":       [0.0,  0.2, -1.1],
-  "Visual Cortex":      [0.0,  0.2, -1.1],
+  "Prefrontal Cortex":  [0.0,  0.55,  0.85],
+  "Insula":             [-0.65, 0.1,  0.2],
+  "Nucleus Accumbens":  [-0.25, -0.15, 0.45],
+  "Hippocampus":        [-0.5, -0.45, -0.2],
+  "Amygdala":           [-0.55, -0.38, 0.1],
+  "Superior Temporal":  [-0.85, -0.05, -0.2],
+  "Fusiform Gyrus":     [-0.5, -0.58, -0.55],
+  "V1/V2 Visual":       [0.0,  0.15, -1.0],
+  "Visual Cortex":      [0.0,  0.15, -1.0],
 };
 
 // Synapse connections between anatomically adjacent regions
@@ -84,25 +84,76 @@ const SYNAPSE_PAIRS: [string, string][] = [
   ["Insula", "Amygdala"],
 ];
 
-// ── Glass brain lobes (4 overlapping distorted spheres) ──────────────────────
-function GlassBrain() {
-  const lobes: { position: [number, number, number]; scale: [number, number, number] }[] = [
-    { position: [0, 0.15, 0.2],   scale: [1.0, 0.9, 0.85] },
-    { position: [0, 0.2, -0.3],   scale: [0.85, 0.8, 0.75] },
-    { position: [-0.6, -0.1, -0.1], scale: [0.55, 0.5, 0.7] },
-    { position: [0.6, -0.1, -0.1],  scale: [0.55, 0.5, 0.7] },
-  ];
+// ── Realistic brain lobes using elongated, asymmetric, deformed geometry ──────
+// The brain is composed of 7 lobes approximating real neuroanatomy:
+//   - Frontal (large, anterior-superior)
+//   - Parietal (posterior-superior)
+//   - Occipital (posterior pole, smaller)
+//   - Left temporal (left lateral, inferior)
+//   - Right temporal (right lateral, inferior, slightly smaller for asymmetry)
+//   - Left cerebellum (posterior-inferior)
+//   - Right cerebellum (posterior-inferior)
+// Each lobe uses an IcosahedronGeometry with vertex displacement to fake sulci wrinkles.
 
+function DisplacedBrainLobe({
+  position,
+  scale,
+  glassMat,
+  wireMat,
+  seed,
+  detail = 3,
+}: {
+  position: [number, number, number];
+  scale: [number, number, number];
+  glassMat: THREE.Material;
+  wireMat: THREE.Material;
+  seed: number;
+  detail?: number;
+}) {
+  const geo = useMemo(() => {
+    const g = new THREE.IcosahedronGeometry(1, detail);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    // Displace vertices to simulate sulci ridges — deterministic using seed
+    for (let i = 0; i < arr.length; i += 3) {
+      const x = arr[i], y = arr[i + 1], z = arr[i + 2];
+      // Multi-frequency sine noise to create folded surface look
+      const noise =
+        Math.sin(x * 4.1 + seed) * 0.08 +
+        Math.sin(y * 5.3 + seed * 1.7) * 0.06 +
+        Math.sin(z * 3.7 + seed * 0.9) * 0.07 +
+        Math.sin((x + y) * 6.2 + seed * 2.3) * 0.04 +
+        Math.sin((y + z) * 4.8 + seed * 1.1) * 0.05;
+      const len = Math.sqrt(x * x + y * y + z * z) || 1;
+      arr[i]     = x + (x / len) * noise;
+      arr[i + 1] = y + (y / len) * noise;
+      arr[i + 2] = z + (z / len) * noise;
+    }
+    pos.needsUpdate = true;
+    g.computeVertexNormals();
+    return g;
+  }, [seed, detail]);
+
+  return (
+    <group position={position} scale={scale}>
+      <mesh geometry={geo} material={glassMat} />
+      <mesh geometry={geo} material={wireMat} scale={1.012} />
+    </group>
+  );
+}
+
+// ── Glass brain — realistic multi-lobe brain silhouette ────────────────────────
+function GlassBrain() {
   const glassMat = useMemo(() => new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(0x88ccff),
     emissive: new THREE.Color(0x0033aa),
     emissiveIntensity: 0.08,
     transparent: true,
-    opacity: 0.18,
-    roughness: 0.1,
+    opacity: 0.20,
+    roughness: 0.15,
     metalness: 0.0,
-    transmission: 0.7,
-    thickness: 1.0,
+    transmission: 0.65,
+    thickness: 1.2,
     side: THREE.DoubleSide,
   }), []);
 
@@ -110,20 +161,46 @@ function GlassBrain() {
     color: new THREE.Color(0x00ffff),
     wireframe: true,
     transparent: true,
-    opacity: 0.09,
+    opacity: 0.07,
   }), []);
+
+  // Brain lobes: [position, scale, seed]
+  // Frontal lobe — large, elongated anterior-superiorly
+  // Parietal lobe — posterior-superior
+  // Occipital lobe — small posterior pole
+  // Temporal lobes — bilateral, slightly asymmetric
+  // Cerebellum halves — posterior-inferior, smaller
+  const lobes: { position: [number, number, number]; scale: [number, number, number]; seed: number }[] = [
+    // Frontal lobe (dominant, large, slightly taller than wide)
+    { position: [0.0,  0.28,  0.38],  scale: [0.92, 0.88, 0.80], seed: 1.2 },
+    // Parietal lobe (posterior-superior, overlaps frontal)
+    { position: [0.0,  0.30, -0.18],  scale: [0.82, 0.78, 0.72], seed: 3.5 },
+    // Occipital lobe (small posterior knob)
+    { position: [0.0,  0.05, -0.88],  scale: [0.60, 0.56, 0.52], seed: 6.1 },
+    // Left temporal lobe (asymmetric — slightly larger)
+    { position: [-0.80, -0.18, 0.05], scale: [0.52, 0.46, 0.66], seed: 2.3 },
+    // Right temporal lobe (slightly smaller for anatomical asymmetry)
+    { position: [ 0.75, -0.18, 0.05], scale: [0.48, 0.44, 0.62], seed: 4.7 },
+    // Left cerebellum
+    { position: [-0.32, -0.50, -0.58], scale: [0.42, 0.36, 0.40], seed: 7.8 },
+    // Right cerebellum
+    { position: [ 0.32, -0.50, -0.58], scale: [0.42, 0.36, 0.40], seed: 9.2 },
+    // Brain stem (small cylinder-like blob at base)
+    { position: [0.0, -0.62, -0.12],  scale: [0.22, 0.32, 0.20], seed: 5.4 },
+  ];
 
   return (
     <group>
       {lobes.map((lobe, i) => (
-        <group key={i} position={lobe.position} scale={lobe.scale}>
-          <mesh material={glassMat}>
-            <sphereGeometry args={[1, 32, 32]} />
-          </mesh>
-          <mesh material={wireMat} scale={1.01}>
-            <sphereGeometry args={[1, 14, 10]} />
-          </mesh>
-        </group>
+        <DisplacedBrainLobe
+          key={i}
+          position={lobe.position}
+          scale={lobe.scale}
+          glassMat={glassMat}
+          wireMat={wireMat}
+          seed={lobe.seed}
+          detail={i < 3 ? 3 : 2}
+        />
       ))}
     </group>
   );

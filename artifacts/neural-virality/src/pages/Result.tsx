@@ -23,7 +23,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { VideoGeneratorPanel } from "@/components/VideoGeneratorPanel";
+import { VideoGeneratorPanel, VideoLightbox } from "@/components/VideoGeneratorPanel";
 import { MiroFishTank } from "@/components/MiroFishTank";
 import { ReactionBreakdownPanel, AudienceReactionsInline } from "@/components/ReactionBreakdownPanel";
 import type { ReactionType } from "@/components/ReactionBreakdownPanel";
@@ -625,6 +625,7 @@ export default function Result() {
   const [visibleFishCount, setVisibleFishCount] = useState(0);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
   const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string } } | null>(null);
+  const [uploadLightboxOpen, setUploadLightboxOpen] = useState(false);
   const autoResearchMutation = useRunAutoResearchIteration();
 
   const { data: generatedVariantsData } = useQuery({
@@ -780,6 +781,19 @@ export default function Result() {
   const isHighViral = res.neuralViralityScore >= 80;
   const calibration = res.calibration as { dataPointCount: number; scoreOffset: number } | undefined;
 
+  // Media preview helpers (avoid complex boolean logic inside JSX which confuses parser)
+  const dataAny = data as Record<string, unknown>;
+  const uploadIdStr = typeof dataAny.uploadId === "string" ? dataAny.uploadId : null;
+  const mediaType = typeof dataAny.mediaType === "string" ? dataAny.mediaType : null;
+  const isFileUpload = !!(uploadIdStr && (mediaType === "video" || mediaType === "image"));
+  const isUrlVideo = !uploadIdStr && !!(data.url) && data.contentType === "video";
+  const canShowMediaPreview = isFileUpload || isUrlVideo;
+  const mediaPreviewUrl = isFileUpload
+    ? `${BASE}/api/uploads/${uploadIdStr}/file`
+    : (data.url ?? "");
+  const mediaPreviewLabel = (data.filename as string | null) ?? data.url ?? "Original content";
+  const mediaPreviewType = mediaType === "image" ? "image" : "video" as const;
+
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
     visible: { opacity: 1, transition: { staggerChildren: 0.1 } },
@@ -857,7 +871,43 @@ export default function Result() {
           </div>
         </div>
 
+        {/* Lightbox for original uploaded or URL content */}
+        {uploadLightboxOpen && canShowMediaPreview && (
+          <VideoLightbox
+            url={mediaPreviewUrl}
+            label={mediaPreviewLabel}
+            onClose={() => setUploadLightboxOpen(false)}
+            mediaType={mediaPreviewType}
+          />
+        )}
+
         <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
+
+          {/* Uploaded/URL content preview — clickable button to open lightbox */}
+          {canShowMediaPreview && (
+            <motion.div variants={itemVariants}>
+              <button
+                type="button"
+                onClick={() => setUploadLightboxOpen(true)}
+                className="w-full text-left group relative overflow-hidden rounded-xl border border-white/10 bg-white/5 hover:bg-white/8 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <div className="w-8 h-8 rounded-full bg-sky-500/20 flex items-center justify-center shrink-0">
+                    {mediaPreviewType === "video" ? (
+                      <svg className="w-4 h-4 text-sky-400" fill="currentColor" viewBox="0 0 20 20"><path d="M2 6a2 2 0 012-2h6a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6zM14.553 7.106A1 1 0 0014 8v4a1 1 0 00.553.894l2 1A1 1 0 0018 13V7a1 1 0 00-1.447-.894l-2 1z" /></svg>
+                    ) : (
+                      <svg className="w-4 h-4 text-sky-400" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clipRule="evenodd" /></svg>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-white truncate">{mediaPreviewLabel}</p>
+                    <p className="text-xs text-muted-foreground">Click to view original {mediaPreviewType}</p>
+                  </div>
+                  <svg className="w-4 h-4 text-muted-foreground group-hover:text-sky-400 transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                </div>
+              </button>
+            </motion.div>
+          )}
 
           {/* Content Summary Block */}
           {res.contentSummary && (
@@ -923,6 +973,29 @@ export default function Result() {
                       </div>
                     </div>
                   </div>
+
+                  {/* User description (always shown when provided) */}
+                  {(res as Record<string, unknown>).userDescription && (
+                    <div className="mt-4 pt-4 border-t border-white/10">
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Your Description</p>
+                      <p className="text-sm text-muted-foreground leading-relaxed">
+                        {String((res as Record<string, unknown>).userDescription)}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Vision Analysis — GPT-4o (shown when available) */}
+                  {(res as Record<string, unknown>).visionAnalysis && (
+                    <div className="mt-4 pt-4 border-t border-white/10">
+                      <p className="text-xs font-semibold text-sky-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 inline-block" />
+                        Vision Analysis — GPT-4o
+                      </p>
+                      <p className="text-sm text-muted-foreground leading-relaxed whitespace-pre-wrap">
+                        {String((res as Record<string, unknown>).visionAnalysis)}
+                      </p>
+                    </div>
+                  )}
 
                   {/* Audience Reactions inline */}
                   {res.reactionBreakdown && (

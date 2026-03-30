@@ -50,6 +50,16 @@ interface EmojiParticle {
   createdAt: number;
 }
 
+interface SocialBubble {
+  id: number;
+  x: number;
+  y: number;
+  emoji: string;
+  label: string;
+  color: string;
+  createdAt: number;
+}
+
 const MIN_FISH_SIZE = 14;
 const MAX_FISH_SIZE = 26;
 const MAX_SPEED = 1.2;
@@ -72,14 +82,12 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
   const fishRef = useRef<Fish[]>([]);
   const rafRef = useRef<number>(0);
   const [emojis, setEmojis] = useState<EmojiParticle[]>([]);
+  const [socialBubbles, setSocialBubbles] = useState<SocialBubble[]>([]);
   const [hoveredFish, setHoveredFish] = useState<{ fish: Fish; x: number; y: number } | null>(null);
-  const [muted, setMuted] = useState(false);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
-  const oceanSourceRef = useRef<AudioBufferSourceNode | null>(null);
-  const audioStartedRef = useRef(false);
   const emojiCounterRef = useRef(0);
+  const bubbleCounterRef = useRef(0);
   const lastEmojiRef = useRef<Record<number, number>>({});
+  const lastBubbleRef = useRef<Record<number, number>>({});
   const containerRef = useRef<HTMLDivElement>(null);
 
   const displayed = visibleCount !== undefined ? visibleCount : personas.length;
@@ -98,10 +106,10 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
     }
     const positiveRatio = positiveCount / total;
     const angerRatio = angerCount / total;
-    if (angerRatio >= 0.25) return "rgba(248,113,113,0.7)"; // red — high anger
-    if (positiveRatio >= 0.50) return "rgba(74,222,128,0.6)"; // green — mostly positive
-    if (angerRatio >= 0.10 && positiveRatio >= 0.20) return "rgba(251,191,36,0.6)"; // amber — mixed
-    return "rgba(99,102,241,0.5)"; // neutral/default
+    if (angerRatio >= 0.25) return "rgba(248,113,113,0.7)";
+    if (positiveRatio >= 0.50) return "rgba(74,222,128,0.6)";
+    if (angerRatio >= 0.10 && positiveRatio >= 0.20) return "rgba(251,191,36,0.6)";
+    return "rgba(99,102,241,0.5)";
   })();
 
   // Initialize/update fish when visible personas change
@@ -154,18 +162,15 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       ctx.translate(x, y);
       ctx.rotate(angle + wobble);
 
-      // Glow
       ctx.shadowColor = cfg.glow;
       ctx.shadowBlur = size * 0.8;
 
-      // Body
       ctx.beginPath();
       ctx.ellipse(0, 0, size, size * 0.48, 0, 0, Math.PI * 2);
       ctx.fillStyle = cfg.color;
       ctx.globalAlpha = 0.88;
       ctx.fill();
 
-      // Tail
       ctx.beginPath();
       ctx.moveTo(-size * 0.7, 0);
       ctx.lineTo(-size * 1.25, -size * 0.45);
@@ -175,7 +180,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       ctx.globalAlpha = 0.65;
       ctx.fill();
 
-      // Eye
       ctx.beginPath();
       ctx.arc(size * 0.45, -size * 0.1, size * 0.13, 0, Math.PI * 2);
       ctx.fillStyle = "#000";
@@ -186,7 +190,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       ctx.globalAlpha = 1;
       ctx.restore();
 
-      // Name label
       ctx.save();
       ctx.font = `bold ${Math.max(9, size * 0.55)}px sans-serif`;
       ctx.fillStyle = "rgba(255,255,255,0.75)";
@@ -199,7 +202,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       let ax = 0;
       let ay = 0;
 
-      // Wall avoidance
       if (fish.x < AVOID_WALL_MARGIN) ax += (AVOID_WALL_MARGIN - fish.x) * 0.05;
       if (fish.x > W - AVOID_WALL_MARGIN) ax -= (fish.x - (W - AVOID_WALL_MARGIN)) * 0.05;
       if (fish.y < AVOID_WALL_MARGIN) ay += (AVOID_WALL_MARGIN - fish.y) * 0.05;
@@ -239,7 +241,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
         ay += (cohY / cohCount - fish.y) * 0.001;
       }
 
-      // Random wander
       ax += (Math.random() - 0.5) * 0.03;
       ay += (Math.random() - 0.5) * 0.03;
 
@@ -266,7 +267,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       const W = canvas.width;
       const H = canvas.height;
 
-      // Background
       ctx.clearRect(0, 0, W, H);
       const grad = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) / 1.5);
       grad.addColorStop(0, "#0b1437");
@@ -274,7 +274,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
 
-      // Caustic light shimmers
       ctx.save();
       ctx.globalAlpha = 0.04;
       for (let i = 0; i < 6; i++) {
@@ -288,10 +287,8 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       }
       ctx.restore();
 
-      // Update fish
       fishRef.current = fishRef.current.map((f) => updateFish(f, fishRef.current, W, H));
 
-      // Draw fish
       for (const fish of fishRef.current) {
         drawFish(fish, frame);
       }
@@ -306,7 +303,7 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
     };
   }, []);
 
-  // Emoji bubble spawner
+  // Emoji bubble spawner (small emoji floats)
   useEffect(() => {
     const interval = setInterval(() => {
       const fish = fishRef.current;
@@ -322,20 +319,63 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       const cfg = REACTION_CONFIG[f.reactionType];
       const id = ++emojiCounterRef.current;
       setEmojis((prev) => [...prev.slice(-30), { id, x: f.x, y: f.y, emoji: cfg.emoji, createdAt: now }]);
-
-      // Sound effects (muted by default)
-      if (!muted && audioCtxRef.current) {
-        playReactionSound(f.reactionType, audioCtxRef.current);
-      }
     }, 400);
     return () => clearInterval(interval);
-  }, [muted]);
+  }, []);
+
+  // Social reaction bubble spawner — true per-fish timer, each fish emits every 3-8s independently
+  useEffect(() => {
+    const fish = fishRef.current;
+    if (!fish.length) return;
+
+    // Initialize next-fire timestamps for each fish with staggered starts
+    const nextFireAt: Record<number, number> = {};
+    fish.forEach((f, idx) => {
+      // Stagger initial fire so not all fish emit at once
+      const randomDelay = 1000 + ((f.id * 1847 + 937) % 5000) + idx * 200;
+      nextFireAt[f.id] = Date.now() + randomDelay;
+    });
+
+    const interval = setInterval(() => {
+      const now = Date.now();
+      const currentFish = fishRef.current;
+      if (!currentFish.length) return;
+
+      const newBubbles: SocialBubble[] = [];
+      currentFish.forEach((f) => {
+        if (now >= (nextFireAt[f.id] ?? 0)) {
+          // Emit a bubble for this fish
+          const cfg = REACTION_CONFIG[f.reactionType];
+          const id = ++bubbleCounterRef.current;
+          newBubbles.push({ id, x: f.x, y: f.y, emoji: cfg.emoji, label: cfg.label, color: cfg.color, createdAt: now });
+          lastBubbleRef.current[f.id] = now;
+          // Schedule next fire: 3-8s from now, randomized per fish
+          const nextDelay = 3000 + Math.floor(Math.random() * 5000);
+          nextFireAt[f.id] = now + nextDelay;
+        }
+      });
+
+      if (newBubbles.length > 0) {
+        setSocialBubbles((prev) => [...prev.slice(-25), ...newBubbles]);
+      }
+    }, 200);
+    return () => clearInterval(interval);
+  }, []);
 
   // Clean up old emojis
   useEffect(() => {
     const interval = setInterval(() => {
       const now = Date.now();
       setEmojis((prev) => prev.filter((e) => now - e.createdAt < 2000));
+    }, 500);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Clean up old social bubbles
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const now = Date.now();
+      setSocialBubbles((prev) => prev.filter((b) => now - b.createdAt < 3500));
     }, 500);
     return () => clearInterval(interval);
   }, []);
@@ -364,73 +404,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
   }, []);
 
   const handleMouseLeave = useCallback(() => setHoveredFish(null), []);
-
-  // Audio: start ambient sound on first user interaction (respects browser autoplay policy)
-  // Default is unmuted — sounds play at low volume as soon as AudioContext is unlocked
-  const initAudio = useCallback(() => {
-    if (audioStartedRef.current) return;
-    audioStartedRef.current = true;
-    try {
-      const ctx = new AudioContext();
-      audioCtxRef.current = ctx;
-      const gain = ctx.createGain();
-      gain.gain.value = 0;
-      gain.connect(ctx.destination);
-      gainNodeRef.current = gain;
-      createOceanAmbience(ctx, gain);
-      // Fade in to target volume based on current muted state
-      const targetVolume = muted ? 0 : 0.06;
-      const now = ctx.currentTime;
-      gain.gain.setValueAtTime(0, now);
-      gain.gain.linearRampToValueAtTime(targetVolume, now + 2.0);
-    } catch { /* audio not available */ }
-  }, [muted]);
-
-  // Fade in audio on mount when page becomes visible (triggered on first interaction)
-  useEffect(() => {
-    const onInteract = () => {
-      initAudio();
-      window.removeEventListener("click", onInteract);
-      window.removeEventListener("keydown", onInteract);
-      window.removeEventListener("touchstart", onInteract);
-    };
-    window.addEventListener("click", onInteract);
-    window.addEventListener("keydown", onInteract);
-    window.addEventListener("touchstart", onInteract);
-
-    // Fade out and cleanup on unmount
-    return () => {
-      window.removeEventListener("click", onInteract);
-      window.removeEventListener("keydown", onInteract);
-      window.removeEventListener("touchstart", onInteract);
-      if (gainNodeRef.current && audioCtxRef.current) {
-        const now = audioCtxRef.current.currentTime;
-        gainNodeRef.current.gain.cancelScheduledValues(now);
-        gainNodeRef.current.gain.setValueAtTime(gainNodeRef.current.gain.value, now);
-        gainNodeRef.current.gain.linearRampToValueAtTime(0, now + 1.5);
-        setTimeout(() => {
-          try { audioCtxRef.current?.close(); } catch { /* ignore */ }
-          audioCtxRef.current = null;
-          gainNodeRef.current = null;
-          audioStartedRef.current = false;
-        }, 1600);
-      }
-    };
-  }, [initAudio]);
-
-  const toggleMute = useCallback(() => {
-    initAudio();
-    setMuted((prev) => {
-      const nextMuted = !prev;
-      if (gainNodeRef.current && audioCtxRef.current) {
-        const now = audioCtxRef.current.currentTime;
-        gainNodeRef.current.gain.cancelScheduledValues(now);
-        gainNodeRef.current.gain.setValueAtTime(gainNodeRef.current.gain.value, now);
-        gainNodeRef.current.gain.linearRampToValueAtTime(nextMuted ? 0 : 0.06, now + 1.0);
-      }
-      return nextMuted;
-    });
-  }, [initAudio]);
 
   // Canvas size
   const [canvasSize, setCanvasSize] = useState({ w: 900, h: 400 });
@@ -475,15 +448,6 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
           style={{ cursor: hoveredFish ? "pointer" : "default" }}
         />
 
-        {/* Mute toggle */}
-        <button
-          onClick={toggleMute}
-          className="absolute top-3 right-3 z-20 bg-black/50 border border-white/20 rounded-full w-8 h-8 flex items-center justify-center text-sm hover:bg-white/10 transition-colors"
-          title={muted ? "Unmute ocean sounds" : "Mute ocean sounds"}
-        >
-          {muted ? "🔇" : "🔊"}
-        </button>
-
         {/* Loading overlay */}
         {isLoading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/30 backdrop-blur-sm z-10">
@@ -517,6 +481,34 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
                 }}
               >
                 {e.emoji}
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+
+        {/* Social reaction notification bubbles */}
+        <div className="absolute inset-0 pointer-events-none z-20">
+          <AnimatePresence>
+            {socialBubbles.map((b) => (
+              <motion.div
+                key={b.id}
+                initial={{ opacity: 0, y: 0, scale: 0.7 }}
+                animate={{ opacity: 1, y: -70, scale: 1 }}
+                exit={{ opacity: 0, y: -100, scale: 0.8 }}
+                transition={{ duration: 2.8, ease: [0.22, 1, 0.36, 1] }}
+                className="absolute flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold shadow-lg border pointer-events-none"
+                style={{
+                  left: `${Math.min(88, Math.max(5, (b.x / canvasSize.w) * 100))}%`,
+                  top: `${Math.min(85, Math.max(5, (b.y / canvasSize.h) * 100))}%`,
+                  transform: "translate(-50%, -50%)",
+                  backgroundColor: "rgba(10,15,30,0.88)",
+                  borderColor: b.color + "55",
+                  color: b.color,
+                  backdropFilter: "blur(6px)",
+                }}
+              >
+                <span style={{ fontSize: "14px" }}>{b.emoji}</span>
+                <span>{b.label}</span>
               </motion.div>
             ))}
           </AnimatePresence>
@@ -556,73 +548,4 @@ export function MiroFishTank({ personas, visibleCount, isLoading = false }: Miro
       </AnimatePresence>
     </div>
   );
-}
-
-// ─── Audio helpers ──────────────────────────────────────────────────────────
-
-function createOceanAmbience(ctx: AudioContext, destination: GainNode) {
-  try {
-    // White noise buffer looped to simulate ocean ambience
-    const bufferSize = ctx.sampleRate * 4;
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * 0.5;
-    }
-
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.value = 400;
-    filter.Q.value = 0.5;
-
-    const filter2 = ctx.createBiquadFilter();
-    filter2.type = "lowpass";
-    filter2.frequency.value = 200;
-
-    const oceanGain = ctx.createGain();
-    oceanGain.gain.value = 0.3;
-
-    source.connect(filter);
-    filter.connect(filter2);
-    filter2.connect(oceanGain);
-    oceanGain.connect(destination);
-    source.start();
-  } catch { /* ignore */ }
-}
-
-function playReactionSound(type: ReactionType, ctx: AudioContext) {
-  try {
-    if (type === "like") {
-      // Soft ding — distinct, clear, pleasant
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.connect(g);
-      g.connect(ctx.destination);
-      osc.frequency.value = 880;
-      osc.type = "sine";
-      g.gain.setValueAtTime(0.04, ctx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.45);
-    } else if (type === "intent_to_buy") {
-      // Cash register: two ascending tones — distinct from like
-      [660, 880].forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.connect(g);
-        g.connect(ctx.destination);
-        osc.frequency.value = freq;
-        osc.type = "triangle";
-        const t = ctx.currentTime + i * 0.14;
-        g.gain.setValueAtTime(0.05, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
-        osc.start(t);
-        osc.stop(t + 0.25);
-      });
-    }
-  } catch { /* ignore */ }
 }

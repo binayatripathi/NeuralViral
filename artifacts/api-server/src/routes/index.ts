@@ -81,6 +81,11 @@ router.get("/results/:id", async (req: Request, res: Response) => {
     return;
   }
 
+  // Expose uploadId only when the simulation has a locally stored file (not URL-only or demo)
+  const hasUploadedFile = !!(upload?.filePath && upload.filePath.length > 0);
+  // mediaType is the enum value ("image" | "video") for frontend type-checking
+  const mediaType = hasUploadedFile ? (upload?.contentType ?? null) : null;
+
   res.json({
     id: sim.id,
     status: sim.status,
@@ -88,6 +93,8 @@ router.get("/results/:id", async (req: Request, res: Response) => {
     contentType: upload?.contentType ?? "unknown",
     filename: upload?.filename ?? null,
     url: upload?.url ?? null,
+    uploadId: hasUploadedFile ? sim.uploadId : null,
+    mediaType,
     shareToken: sim.shareToken ?? null,
     result: sim.result ?? null,
   });
