@@ -283,7 +283,6 @@ async function generateVeo3Video(
           parameters: {
             aspectRatio: "9:16",
             durationSeconds: 8,
-            generateAudio: true,
           },
         }),
         signal: AbortSignal.timeout(30_000),
