@@ -9,6 +9,7 @@ import {
   ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
   Award, ChevronDown, ChevronUp, FileText, Tv2, Mic, Hash, Clock, MonitorPlay, CheckCircle2, XCircle, Info,
+  Heart, MessageCircle, ArrowRightCircle, ThumbsDown, Repeat2, MessagesSquare, Lightbulb, UserPlus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -1010,7 +1011,7 @@ export default function Result() {
             </Card>
           </motion.div>
 
-          {/* Swarm Personas */}
+          {/* MiroFish Swarm — 20-Agent Panel */}
           <motion.div variants={itemVariants}>
             <Card className="border-white/10 bg-white/5">
               <CardHeader>
@@ -1018,29 +1019,109 @@ export default function Result() {
                   <Users className="w-5 h-5 text-accent" />
                   MiroFish Swarm Reactions
                 </CardTitle>
-                <CardDescription>Simulated organic audience engagement across {res.swarmPersonas.length} AI personas</CardDescription>
+                <CardDescription>
+                  Simulated organic audience engagement across {res.swarmPersonas.length} AI personas — actions: like, comment, share, ignore
+                </CardDescription>
               </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {res.swarmPersonas.map((p, i) => (
-                    <div key={i} className="bg-black/30 border border-white/5 p-4 rounded-xl">
-                      <div className="flex justify-between items-start mb-2">
-                        <div>
-                          <h4 className="font-bold text-white text-sm">
-                            {p.name} <span className="text-muted-foreground font-normal">({p.age})</span>
-                          </h4>
-                          <p className="text-xs text-accent mt-0.5">{p.archetype}</p>
+              <CardContent className="space-y-6">
+                {/* Top Insights banner */}
+                {res.swarmTopInsights && res.swarmTopInsights.length > 0 && (
+                  <div className="bg-accent/5 border border-accent/20 rounded-xl p-4 space-y-2">
+                    <h5 className="text-xs font-semibold text-accent uppercase tracking-widest flex items-center gap-1.5 mb-2">
+                      <Lightbulb className="w-3.5 h-3.5" /> Swarm Top Insights
+                    </h5>
+                    <ul className="space-y-1.5">
+                      {res.swarmTopInsights.map((insight, i) => (
+                        <li key={i} className="text-sm text-gray-300 flex items-start gap-2">
+                          <span className="text-accent font-bold text-xs mt-0.5">#{i + 1}</span>
+                          {insight}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* 20-agent grid */}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                  {res.swarmPersonas.map((p, i) => {
+                    const actionConfig: Record<string, { label: string; color: string; Icon: React.ElementType }> = {
+                      like:          { label: "Liked",         color: "text-pink-400 bg-pink-400/10 border-pink-400/20",   Icon: Heart },
+                      comment:       { label: "Commented",     color: "text-blue-400 bg-blue-400/10 border-blue-400/20",   Icon: MessageCircle },
+                      share:         { label: "Shared",        color: "text-green-400 bg-green-400/10 border-green-400/20", Icon: Repeat2 },
+                      comment_share: { label: "Cmnt & Share",  color: "text-yellow-400 bg-yellow-400/10 border-yellow-400/20", Icon: MessagesSquare },
+                      ignore:        { label: "Ignored",       color: "text-gray-500 bg-gray-500/10 border-gray-500/20",   Icon: ThumbsDown },
+                    };
+                    const cfg = actionConfig[(p as { action?: string }).action ?? "like"] ?? actionConfig.like;
+                    const AgentIcon = cfg.Icon;
+                    const eng = (p as { engagementScore?: number }).engagementScore;
+                    return (
+                      <div
+                        key={i}
+                        className={`bg-black/30 border p-3 rounded-xl flex flex-col gap-2 ${
+                          (p as { action?: string }).action === "ignore" ? "border-gray-800 opacity-60" : "border-white/5"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="min-w-0">
+                            <h4 className="font-bold text-white text-sm truncate">
+                              {p.name} <span className="text-muted-foreground font-normal">({p.age})</span>
+                            </h4>
+                            <p className="text-xs text-accent truncate">{p.archetype}</p>
+                          </div>
+                          <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${cfg.color}`}>
+                            <AgentIcon className="w-2.5 h-2.5" />
+                            {cfg.label}
+                          </span>
                         </div>
-                        <div className="text-right shrink-0 ml-2">
-                          <span className="text-xs font-bold text-white">{(p.shareProb * 100).toFixed(0)}%</span>
-                          <span className="text-[10px] text-muted-foreground block">Share Prob</span>
+                        <p className="text-xs text-gray-300 italic leading-relaxed">"{p.reaction}"</p>
+                        {(p as { messageText?: string | null }).messageText && (
+                          <div className="bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[10px] text-muted-foreground">
+                            <span className="text-accent font-semibold">→ {(p as { messageTo?: string | null }).messageTo}:</span>{" "}
+                            {(p as { messageText?: string | null }).messageText}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between mt-auto pt-1">
+                          <div className="flex items-center gap-1.5 flex-1 mr-2">
+                            <Progress value={p.shareProb * 100} className="h-1 flex-1 bg-white/10 [&>div]:bg-accent" />
+                            <span className="text-[10px] text-muted-foreground shrink-0">{(p.shareProb * 100).toFixed(0)}%</span>
+                          </div>
+                          {eng != null && (
+                            <span className="text-[10px] text-muted-foreground">Eng {eng}</span>
+                          )}
                         </div>
                       </div>
-                      <p className="text-sm text-gray-300 italic">"{p.reaction}"</p>
-                      <Progress value={p.shareProb * 100} className="h-1 mt-3 bg-white/10 [&>div]:bg-accent" />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
+
+                {/* Agent-to-agent interactions */}
+                {res.swarmInteractions && res.swarmInteractions.length > 0 && (
+                  <div className="border border-white/10 rounded-xl p-4 bg-black/20">
+                    <h5 className="text-xs font-semibold text-muted-foreground uppercase tracking-widest flex items-center gap-1.5 mb-3">
+                      <ArrowRightCircle className="w-3.5 h-3.5 text-accent" /> Agent-to-Agent Messages
+                    </h5>
+                    <div className="space-y-2">
+                      {res.swarmInteractions.map((ia, i) => (
+                        <div key={i} className="flex items-start gap-2 text-sm">
+                          <span className="font-semibold text-white shrink-0">{ia.from}</span>
+                          <span className="text-accent shrink-0">→</span>
+                          <span className="font-semibold text-white shrink-0">{ia.to}:</span>
+                          <span className="text-gray-400 italic">"{ia.message}"</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Swarm conclusion */}
+                {res.swarmConclusion && (
+                  <div className="border border-white/10 rounded-xl p-4 bg-black/20">
+                    <h5 className="text-xs font-semibold text-muted-foreground uppercase tracking-widest flex items-center gap-1.5 mb-3">
+                      <Brain className="w-3.5 h-3.5 text-accent" /> Swarm Conclusion
+                    </h5>
+                    <p className="text-sm text-gray-300 leading-relaxed">{res.swarmConclusion}</p>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </motion.div>
@@ -1055,7 +1136,7 @@ export default function Result() {
                       <Zap className="w-5 h-5 text-yellow-400" />
                       AutoResearch Optimizations
                     </CardTitle>
-                    <CardDescription className="mt-1">AI-generated content variants to maximize virality</CardDescription>
+                    <CardDescription className="mt-1">AI-generated content variants ranked by predicted virality lift</CardDescription>
                   </div>
                   {isAuthenticated && (
                     <div className="flex-shrink-0">
@@ -1090,7 +1171,8 @@ export default function Result() {
                   )}
                 </div>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-6">
+                {/* Content variant cards */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(localVariants ?? res.contentVariants).map((variant, i) => {
                     const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
@@ -1167,6 +1249,30 @@ export default function Result() {
                     );
                   })}
                 </div>
+
+                {/* Suggested Personas for Next Iteration */}
+                {res.suggestedPersonas && res.suggestedPersonas.length > 0 && (
+                  <div className="border border-yellow-400/20 rounded-xl p-4 bg-yellow-400/5">
+                    <h5 className="text-xs font-semibold text-yellow-400 uppercase tracking-widest flex items-center gap-1.5 mb-3">
+                      <UserPlus className="w-3.5 h-3.5" /> Suggested Personas for Next Iteration
+                    </h5>
+                    <p className="text-xs text-muted-foreground mb-3">
+                      Target these audience segments in your next content iteration to unlock higher conversion rates.
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {res.suggestedPersonas.map((sp, i) => (
+                        <div key={i} className="bg-black/20 border border-white/10 rounded-lg p-3 space-y-1.5">
+                          <div className="text-sm font-semibold text-white">{sp.archetype}</div>
+                          <div className="text-xs text-muted-foreground leading-relaxed">{sp.why}</div>
+                          <div className="flex items-start gap-1.5 mt-1.5">
+                            <Sparkles className="w-3 h-3 text-yellow-400 shrink-0 mt-0.5" />
+                            <span className="text-xs text-yellow-300">{sp.iterationTarget}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </motion.div>

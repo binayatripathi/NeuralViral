@@ -357,10 +357,32 @@ async function generateVeo3Video(
         return { videoUrl: null, error: "Veo 3 sample contains no video object" };
       }
 
-      // GCS URI (Vertex AI path) — we can't serve this directly
+      // Gemini Files API URI — download the video bytes using the API key
       if (video.uri && !video.videoBytes) {
-        console.warn("[VideoGenerate] Veo 3 returned GCS URI instead of bytes:", video.uri);
-        return { videoUrl: null, error: "Veo 3 returned a GCS URI (not accessible). Use the Google AI Studio model for base64 bytes." };
+        console.log("[VideoGenerate] Veo 3 returned Files API URI, downloading bytes from:", video.uri);
+        try {
+          const downloadUrl = video.uri.includes("?")
+            ? `${video.uri}&key=${apiKey}`
+            : `${video.uri}?key=${apiKey}`;
+          const downloadResp = await fetch(downloadUrl, {
+            signal: AbortSignal.timeout(120_000),
+            headers: { "Accept": "video/mp4,video/*,*/*" },
+          });
+          if (!downloadResp.ok) {
+            const errText = await downloadResp.text();
+            return { videoUrl: null, error: `Failed to download video from Gemini Files API: ${downloadResp.status} — ${errText.slice(0, 200)}` };
+          }
+          const arrayBuffer = await downloadResp.arrayBuffer();
+          const videoBuffer = Buffer.from(arrayBuffer);
+          console.log(`[VideoGenerate] Downloaded ${(videoBuffer.length / 1024 / 1024).toFixed(1)} MB from Files API, uploading to storage...`);
+          const videoUrl = await uploadVideoToStorage(variantId, videoBuffer);
+          console.log(`[VideoGenerate] Video uploaded and signed URL generated for variant ${variantId}`);
+          return { videoUrl, error: null };
+        } catch (downloadErr) {
+          const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+          console.error("[VideoGenerate] Failed to download from Files API URI:", msg);
+          return { videoUrl: null, error: `Failed to retrieve video from Gemini Files API: ${msg}` };
+        }
       }
 
       if (!video.videoBytes) {

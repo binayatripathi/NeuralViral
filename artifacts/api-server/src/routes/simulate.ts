@@ -578,7 +578,10 @@ async function runSimulationPipeline(
           runAutoResearchStage(tribeOutput, miroFishOutput, contentType, businessContext),
           runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput, businessContext).catch(() => null),
         ]);
-        const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
+        const agents = miroFishOutput.agents ?? miroFishOutput.swarmPersonas ?? [];
+        const avgShareProb = agents.length > 0
+          ? agents.reduce((s: number, p: { shareProb: number }) => s + p.shareProb, 0) / agents.length
+          : 0.5;
         const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
           autoResearchOutput.optimizedViralityScore * 0.40 +
           tribeOutput.attentionScore * 100 * 0.25 +
@@ -593,7 +596,13 @@ async function runSimulationPipeline(
           viralityVelocity: Math.round(miroFishOutput.swarmShareVelocity * 100) / 100,
           sentimentScore: Math.round(miroFishOutput.sentimentScore * 100) / 100,
           brainRegions: tribeOutput.brainRegions,
-          swarmPersonas: miroFishOutput.swarmPersonas,
+          swarmPersonas: agents,
+          swarmAgents: agents,
+          swarmInteractions: miroFishOutput.interactions,
+          swarmConclusion: miroFishOutput.swarmConclusion,
+          swarmTopInsights: miroFishOutput.topInsights,
+          suggestedPersonas: autoResearchOutput.suggestedPersonas,
+          miroFishInsights: autoResearchOutput.miroFishInsights,
           contentVariants: autoResearchOutput.contentVariants,
           tribeRawOutput: tribeOutput,
           miroFishRawOutput: miroFishOutput,
