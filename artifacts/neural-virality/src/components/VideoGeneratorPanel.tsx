@@ -198,7 +198,6 @@ export function VideoGeneratorPanel({
     setGeneratedVariants([
       { id: `queued-0`, variantIndex: 0, status: "queued", prompt: editedPrompts[0] ?? "" },
       { id: `queued-1`, variantIndex: 1, status: "queued", prompt: editedPrompts[1] ?? "" },
-      { id: `queued-2`, variantIndex: 2, status: "queued", prompt: editedPrompts[2] ?? "" },
     ]);
 
     try {
@@ -282,7 +281,7 @@ export function VideoGeneratorPanel({
                   );
                 } else if (event.type === "done") {
                   setIsGenerating(false);
-                  toast({ title: "Videos generated!", description: "3 video variants are ready." });
+                  toast({ title: "Videos generated!", description: "2 swarm-informed video variants are ready." });
                 } else if (event.type === "error") {
                   setIsGenerating(false);
                   toast({ title: "Generation error", description: event.error ?? "Unknown error", variant: "destructive" });
@@ -336,7 +335,7 @@ export function VideoGeneratorPanel({
               onClick={handleOpen}
             >
               <Video className="w-3.5 h-3.5" />
-              {hasExistingReady ? "View Generated Videos" : "Generate 3 Videos"}
+              {hasExistingReady ? "View Generated Videos" : "Generate 2 Videos"}
             </Button>
           ) : (
             <Button
@@ -347,7 +346,7 @@ export function VideoGeneratorPanel({
               title="Upgrade to Pro to generate videos"
             >
               <Lock className="w-3.5 h-3.5" />
-              Generate 3 Videos (Pro)
+              Generate 2 Videos (Pro)
             </Button>
           )}
         </div>
@@ -373,7 +372,7 @@ export function VideoGeneratorPanel({
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  Veo 3 Prompts (3 variants)
+                  Veo 3 Prompts (2 variants — swarm-informed)
                 </p>
                 <button
                   onClick={() => setShowEditPrompts(!showEditPrompts)}
@@ -431,7 +430,7 @@ export function VideoGeneratorPanel({
                 disabled={isGenerating || isLoadingPrompts}
               >
                 <Sparkles className="w-4 h-4" />
-                Generate 3 Videos with Veo 3
+                Generate 2 Swarm-Informed Videos
               </Button>
             </div>
           )}
@@ -448,8 +447,11 @@ export function VideoGeneratorPanel({
           {(isGenerating || generatedVariants.length > 0) && (
             <div className="space-y-3">
               {/* Per-variant status */}
-              <div className="grid grid-cols-3 gap-2">
-                {generatedVariants.map((v) => (
+              <div className="grid grid-cols-2 gap-2">
+                {generatedVariants.map((v) => {
+                  const variantLabels = ["Swarm Amplifier", "Friction Breaker"];
+                  const variantLabel = variantLabels[v.variantIndex] ?? `V${v.variantIndex + 1}`;
+                  return (
                   <div
                     key={v.id}
                     className={`border rounded-lg p-3 ${
@@ -463,7 +465,10 @@ export function VideoGeneratorPanel({
                     }`}
                   >
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-semibold text-white">V{v.variantIndex + 1}</span>
+                      <div>
+                        <span className="text-xs font-semibold text-white block">V{v.variantIndex + 1}</span>
+                        <span className="text-[10px] text-purple-400">{variantLabel}</span>
+                      </div>
                       {v.status === "generating" && (
                         <RefreshCw className="w-3 h-3 text-yellow-400 animate-spin" />
                       )}
@@ -484,21 +489,37 @@ export function VideoGeneratorPanel({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Video cards when ready */}
               {generatedVariants.some((v) => v.status === "ready") && (
                 <div className="space-y-4">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Generated Videos</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Generated Videos</p>
+                    <span className="text-[10px] text-purple-400 bg-purple-400/10 border border-purple-400/20 rounded px-1.5 py-0.5">MiroFish swarm-informed</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {generatedVariants
                       .filter((v) => v.status === "ready" && v.videoUrl)
-                      .map((v) => (
+                      .map((v) => {
+                        const variantLabels = ["Swarm Amplifier", "Friction Breaker"];
+                        const variantLabel = variantLabels[v.variantIndex] ?? `Variant ${v.variantIndex + 1}`;
+                        const variantDescriptions = [
+                          "Optimized for highest-converting personas",
+                          "Crafted to convert skeptical audiences",
+                        ];
+                        const variantDesc = variantDescriptions[v.variantIndex] ?? "";
+                        return (
                         <div key={v.id} className="space-y-3">
+                          <div className="space-y-1">
+                            <p className="text-xs font-semibold text-purple-400">{variantLabel}</p>
+                            <p className="text-[10px] text-muted-foreground">{variantDesc}</p>
+                          </div>
                           <VideoPlayer
                             url={v.videoUrl!}
-                            label={`Variant ${v.variantIndex + 1}`}
+                            label={variantLabel}
                           />
 
                           {/* Score display */}
@@ -528,7 +549,8 @@ export function VideoGeneratorPanel({
                             Post to Social
                           </Button>
                         </div>
-                      ))}
+                        );
+                      })}
                   </div>
 
                   {/* Re-generate button */}

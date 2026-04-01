@@ -28,11 +28,19 @@ interface PromptBuilderOutput {
   variants: Veo3Prompt[];
 }
 
+interface SwarmContext {
+  swarmConclusion?: string | null;
+  topInsights?: string[] | null;
+  topConverterArchetypes?: string[] | null;
+  lowestConverterArchetypes?: string[] | null;
+}
+
 async function buildVeo3Prompts(
   suggestionDescription: string,
   improvements: string[],
   brainRegions: Array<{ name: string; score: number; category: string }>,
   contentType: string,
+  swarm?: SwarmContext,
 ): Promise<Veo3Prompt[]> {
   const topRegions = [...brainRegions]
     .sort((a, b) => b.score - a.score)
@@ -42,6 +50,13 @@ async function buildVeo3Prompts(
 
   const improvementsList = improvements.slice(0, 3).join("; ");
 
+  const swarmBlock = swarm ? [
+    swarm.swarmConclusion ? `MiroFish Swarm conclusion: ${swarm.swarmConclusion.slice(0, 300)}` : "",
+    swarm.topInsights?.length ? `Key swarm insights: ${swarm.topInsights.slice(0, 3).join(" | ")}` : "",
+    swarm.topConverterArchetypes?.length ? `Highest-converting personas: ${swarm.topConverterArchetypes.join(", ")} — these archetypes had the highest share probability and engagement, the video should resonate with them` : "",
+    swarm.lowestConverterArchetypes?.length ? `Friction personas to address: ${swarm.lowestConverterArchetypes.join(", ")} — these archetypes ignored the content; one video variant should try to win them over` : "",
+  ].filter(Boolean).join("\n") : "";
+
   if (!openai) {
     return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
   }
@@ -49,7 +64,10 @@ async function buildVeo3Prompts(
   try {
     const result = await callJson<PromptBuilderOutput>(
       `You are a Veo 3 video generation prompt engineer specializing in viral social media content.
-Your job is to create 3 distinct, high-quality Veo 3 video generation prompts based on content optimization suggestions.
+Your job is to create 2 distinct, high-quality Veo 3 video generation prompts based on content optimization
+suggestions AND MiroFish swarm simulation feedback. Each prompt should target a different hypothesis informed
+by the swarm data — one optimized for the highest-converting personas, one crafted to overcome the friction
+identified by ignoring/low-engagement personas.
 
 Each prompt MUST follow this exact formula:
 [Camera/Shot type] + [Subject with visual details] + [Action/movement] + [Setting/Environment] + [Style/Lighting] + [Audio/SFX]
@@ -57,16 +75,18 @@ Each prompt MUST follow this exact formula:
 Requirements:
 - Each prompt must be 75-125 words
 - Prompts must be diverse (different angles, settings, styles)
-- Each should target a different content angle from the suggestion
-- Focus on generating content that will maximize virality based on the brain activation data
-- Make each variant distinct enough to test different hypotheses
+- Use swarm insights to inform what emotion, message, or social proof each video should trigger
+- Make each variant distinct enough to test different audience hypotheses
 Return ONLY valid JSON.`,
       `Content optimization suggestion: "${suggestionDescription}"
 Improvements to implement: ${improvementsList}
 Top brain activation regions: ${topRegions}
 Content type: ${contentType}
+${swarmBlock ? `\nMiroFish Swarm Data:\n${swarmBlock}` : ""}
 
-Generate 3 Veo 3 video prompt variants. Each variant should implement the suggestion differently.
+Generate EXACTLY 2 Veo 3 video prompt variants. 
+Variant 1 — optimized for the highest-converting swarm personas: craft this to maximize sharing among the archetypes who responded most positively.
+Variant 2 — friction-breaker: craft this to address the concerns of low-engagement or ignoring personas, adding the social proof, pricing signals, or credibility cues they need.
 
 Return JSON:
 {
@@ -80,8 +100,15 @@ Return JSON:
       "styleLighting": "<style/lighting>",
       "audioSfx": "<audio/SFX>"
     },
-    { ... same schema for variant 2 ... },
-    { ... same schema for variant 3 ... }
+    {
+      "prompt": "<full 75-125 word Veo 3 prompt>",
+      "cameraShot": "<camera/shot description>",
+      "subject": "<subject with visual details>",
+      "action": "<action/movement>",
+      "setting": "<setting/environment>",
+      "styleLighting": "<style/lighting>",
+      "audioSfx": "<audio/SFX>"
+    }
   ]
 }`,
     );
@@ -90,7 +117,7 @@ Return JSON:
       return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
     }
 
-    return result.variants.slice(0, 3);
+    return result.variants.slice(0, 2);
   } catch (err) {
     console.warn("[VideoGenerate] LLM prompt builder failed, using deterministic fallback:", err instanceof Error ? err.message : String(err));
     return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
@@ -109,13 +136,6 @@ function buildDeterministicPrompts(
       setting: "minimalist studio environment with dramatic negative space",
       styleLighting: "high-contrast cinematic lighting, deep shadows with bright key light, film grain texture",
       audioSfx: "building orchestral score with satisfying reveal sound effect and subtle ambient texture",
-    },
-    {
-      cameraShot: "Dynamic handheld wide shot, quick zoom to medium close-up",
-      action: "unfolds in an authentic, energetic sequence capturing real momentum",
-      setting: "vibrant urban environment with natural movement and authentic crowd energy",
-      styleLighting: "golden hour natural lighting, warm saturated colors, documentary aesthetic",
-      audioSfx: "upbeat rhythmic music synced to visual cuts, crowd ambience, and impactful sound design",
     },
     {
       cameraShot: "Overhead bird's-eye view transitioning to eye-level perspective",
@@ -451,11 +471,22 @@ videoGenerateRouter.get(
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
       const contentType = "video";
 
+      // Extract swarm context from the stored simulation result
+      const swarmAgents = (simResult?.swarmAgents ?? simResult?.swarmPersonas) as Array<{ archetype: string; shareProb: number; action?: string }> | undefined;
+      const sortedAgents = swarmAgents ? [...swarmAgents].sort((a, b) => b.shareProb - a.shareProb) : [];
+      const swarm: SwarmContext = {
+        swarmConclusion: simResult?.swarmConclusion as string | null | undefined,
+        topInsights: simResult?.swarmTopInsights as string[] | null | undefined,
+        topConverterArchetypes: sortedAgents.slice(0, 3).map((a) => a.archetype),
+        lowestConverterArchetypes: sortedAgents.slice(-3).reverse().map((a) => a.archetype),
+      };
+
       const prompts = await buildVeo3Prompts(
         suggestion.description,
         suggestion.improvements,
         brainRegions,
         contentType,
+        swarm,
       );
 
       res.json({
@@ -527,9 +558,19 @@ videoGenerateRouter.post(
 
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
 
-      // Build or use user-provided prompts
+      // Extract swarm context from simulation result to inform video prompts
+      const swarmAgents = (simResult?.swarmAgents ?? simResult?.swarmPersonas) as Array<{ archetype: string; shareProb: number; action?: string }> | undefined;
+      const sortedAgents = swarmAgents ? [...swarmAgents].sort((a, b) => b.shareProb - a.shareProb) : [];
+      const swarm: SwarmContext = {
+        swarmConclusion: simResult?.swarmConclusion as string | null | undefined,
+        topInsights: simResult?.swarmTopInsights as string[] | null | undefined,
+        topConverterArchetypes: sortedAgents.slice(0, 3).map((a) => a.archetype),
+        lowestConverterArchetypes: sortedAgents.slice(-3).reverse().map((a) => a.archetype),
+      };
+
+      // Build or use user-provided prompts (2 variants)
       let prompts: Veo3Prompt[];
-      if (userPrompts && userPrompts.length === 3) {
+      if (userPrompts && userPrompts.length === 2) {
         prompts = userPrompts.map((p, i) => ({
           prompt: p,
           cameraShot: `Variant ${i + 1}`,
@@ -545,12 +586,13 @@ videoGenerateRouter.post(
           suggestion.improvements,
           brainRegions,
           "video",
+          swarm,
         );
       }
 
-      // Insert 3 variant records as "queued"
+      // Insert 2 variant records as "queued"
       const insertedIds: string[] = [];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
         const [record] = await db
           .insert(generatedVariantsTable)
           .values({
@@ -581,7 +623,7 @@ videoGenerateRouter.post(
       sendEvent({ type: "started", variantIds: insertedIds });
 
       // Generate each variant sequentially (Veo 3 is already async internally)
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
         const variantId = insertedIds[i];
         const prompt = prompts[i]?.prompt ?? "";
 
