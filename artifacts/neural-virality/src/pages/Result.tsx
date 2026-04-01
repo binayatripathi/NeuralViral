@@ -762,7 +762,9 @@ export default function Result() {
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
-              {data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}
+              {data.url && data.contentType === "text" && !/\.(jpg|jpeg|png|gif|webp|mp4|mov|mp3|wav|txt|pdf)(\?|$)/i.test(data.url)
+                ? "Website"
+                : data.contentType} &bull; {new Date(data.createdAt).toLocaleDateString()}
             </Badge>
             {calibration && calibration.dataPointCount > 0 && (
               <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 gap-1.5">

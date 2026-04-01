@@ -24,7 +24,8 @@ function detectUrlContentType(url: string): UploadContentBodyContentType {
   if (/\.(mp3|wav|ogg|flac|aac)(\?|$)/.test(lower)) return UploadContentBodyContentType.audio;
   if (/\.(jpg|jpeg|png|gif|webp|svg|bmp)(\?|$)/.test(lower)) return UploadContentBodyContentType.image;
   if (/\.(txt|md|pdf|docx?)(\?|$)/.test(lower)) return UploadContentBodyContentType.text;
-  return UploadContentBodyContentType.image;
+  // Generic website URL — treat as text/webpage so LLM prompts are more accurate
+  return UploadContentBodyContentType.text;
 }
 
 interface SseEvent {

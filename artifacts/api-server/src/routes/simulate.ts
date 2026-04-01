@@ -5,6 +5,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { validatePublicUrl } from "../lib/urlValidator";
+import { scrapeBusinessContext } from "../lib/urlScraper";
 import {
   generateAIViralityAnalysis,
   runTribeStage,
@@ -449,6 +450,7 @@ async function ensureContentSummary(
   contentType: string,
   contentUrl: string | null,
   brainRegions: Array<{ name: string; score: number; category: string }> = [],
+  businessContext?: string | null,
 ): Promise<ContentSummary> {
   if (existing) return existing;
   // Build minimal tribe/mirofish-like context from available brain region data
@@ -472,7 +474,7 @@ async function ensureContentSummary(
     sentimentScore,
   };
   try {
-    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish);
+    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish, businessContext);
   } catch {
     return deterministicContentSummaryFallback(contentType);
   }
@@ -519,6 +521,21 @@ async function runSimulationPipeline(
     const contentType = upload?.contentType ?? "image";
     const contentUrl = upload?.url ?? null;
 
+    // Scrape website context when the input is a URL — this lets every pipeline stage
+    // know what the actual business/product is about instead of guessing from the URL string.
+    let businessContext: string | null = null;
+    if (contentUrl) {
+      try {
+        const scraped = await scrapeBusinessContext(contentUrl);
+        businessContext = scraped.businessSummary || null;
+        if (businessContext) {
+          console.log(`[NeuralViral] Scraped business context for ${contentUrl}: ${businessContext.slice(0, 200)}…`);
+        }
+      } catch (scrapeErr) {
+        console.warn(`[NeuralViral] URL scraping failed for ${contentUrl}, continuing without context:`, scrapeErr);
+      }
+    }
+
     // Pipeline routing (priority order with graceful degradation):
     //   1. MODAL_TOKEN_ID set AND TRIBE_ENDPOINT_URL configured AND not a demo → Modal GPU
     //      If Modal GPU fails (any HTTP or network error), falls through to the next available backend.
@@ -553,13 +570,13 @@ async function runSimulationPipeline(
         } else {
           await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
         }
-        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
+        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl, businessContext);
         await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
-        const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
+        const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType, businessContext);
         await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
         const [autoResearchOutput, contentSummary] = await Promise.all([
-          runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
-          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput).catch(() => null),
+          runAutoResearchStage(tribeOutput, miroFishOutput, contentType, businessContext),
+          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput, businessContext).catch(() => null),
         ]);
         const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
         const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
@@ -592,7 +609,7 @@ async function runSimulationPipeline(
         }
         await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): Running swarm simulation…");
         await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Ranking content variants…");
-        const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl);
+        const demoAnalysis = await generateAIViralityAnalysis(contentType, contentUrl, businessContext);
         result = { ...demoAnalysis };
         inferenceMode = "demo";
       } else {
@@ -605,7 +622,7 @@ async function runSimulationPipeline(
       }
     }
 
-    result = { ...result, inferenceMode };
+    result = { ...result, inferenceMode, businessContext: businessContext ?? undefined };
 
     // ── Shared post-pipeline enrichment (runs for ALL inference paths) ──────────
     // 1. Ensure contentSummary is always present (runs content summary LLM call for GPU path)
@@ -619,7 +636,7 @@ async function runSimulationPipeline(
       const existingSummary = result.contentSummary as ContentSummary | null | undefined;
 
       const [enrichedSummary] = await Promise.all([
-        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions),
+        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions, businessContext),
       ]);
 
       result = {

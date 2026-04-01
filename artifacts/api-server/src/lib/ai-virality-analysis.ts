@@ -205,15 +205,23 @@ export async function callJson<T>(systemPrompt: string, userPrompt: string): Pro
   return JSON.parse(text) as T;
 }
 
-export async function runTribeStage(contentType: string, url: string | null | undefined): Promise<TribeOutput> {
+export async function runTribeStage(
+  contentType: string,
+  url: string | null | undefined,
+  businessContext?: string | null,
+): Promise<TribeOutput> {
   const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
+  const contextBlock = businessContext
+    ? `\n\nBUSINESS/WEBSITE CONTEXT (scraped from the URL — use this to understand what the content is about):\n${businessContext}`
+    : "";
   return callJson<TribeOutput>(
     `You are an LLM approximating the output schema of TRIBE v2 (Meta FAIR brain encoding model).
 TRIBE v2 maps visual/video content to predicted fMRI brain region activation scores; you are providing
 an LLM-based estimate of those scores based on content semantics when the real Modal GPU service is
-unavailable. Return ONLY valid JSON.`,
+unavailable. When business/website context is provided, use it to understand the actual industry,
+services, and audience — do NOT ignore it. Return ONLY valid JSON.`,
     `Estimate brain region activation scores for this content:
-${contentDesc}
+${contentDesc}${contextBlock}
 
 Return JSON with this exact schema:
 {
@@ -235,13 +243,22 @@ Return JSON with this exact schema:
   );
 }
 
-export async function runMiroFishStage(tribeOutput: TribeOutput, contentType: string): Promise<MiroFishOutput> {
+export async function runMiroFishStage(
+  tribeOutput: TribeOutput,
+  contentType: string,
+  businessContext?: string | null,
+): Promise<MiroFishOutput> {
   const topRegion = [...tribeOutput.brainRegions].sort((a, b) => b.score - a.score)[0];
+  const contextBlock = businessContext
+    ? `\n\nBUSINESS/WEBSITE CONTEXT (the actual business being analyzed — personas must react to THIS specific business/service):\n${businessContext}`
+    : "";
   return callJson<MiroFishOutput>(
     `You are an LLM approximating the output schema of MiroFish-Offline (multi-agent social simulation).
 MiroFish-Offline runs a Director→Coordinator→Executor→Critic agent loop with a Neo4j social graph;
 you are providing an LLM-based estimate of those outputs using prior stage scores as weights
-when the real Modal GPU service is unavailable. Return ONLY valid JSON.`,
+when the real Modal GPU service is unavailable. When business context is provided, all persona
+reactions MUST specifically reference the actual business type, industry, and services described —
+not generic content. Return ONLY valid JSON.`,
     `Given these prior stage scores, estimate social simulation outputs for ${contentType} content:
 
 TRIBE priors:
@@ -250,8 +267,10 @@ TRIBE priors:
 - Reward activation: ${tribeOutput.rewardActivation.toFixed(2)}
 - Emotional valence: ${tribeOutput.emotionalValence.toFixed(2)}
 - Top activated region: ${topRegion?.name ?? "Visual Cortex"} (score: ${topRegion?.score ?? 70})
+${contextBlock}
 
-Use these priors to bias each persona's reaction and share probability realistically.
+Use these priors AND the business context to bias each persona's reaction and share probability realistically.
+Persona reactions must mention the specific business, industry, or services — not generic marketing language.
 
 Return JSON with this exact schema:
 {
@@ -273,26 +292,34 @@ export async function runAutoResearchStage(
   tribeOutput: TribeOutput,
   miroFishOutput: MiroFishOutput,
   contentType: string,
+  businessContext?: string | null,
 ): Promise<AutoResearchOutput> {
   const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
   const bottleneck = [...tribeOutput.brainRegions]
     .filter(r => r.category === "attention" || r.category === "reward")
     .sort((a, b) => a.score - b.score)[0];
   const lowestPersona = [...miroFishOutput.swarmPersonas].sort((a, b) => a.shareProb - b.shareProb)[0];
+  const contextBlock = businessContext
+    ? `\n\nBUSINESS/WEBSITE CONTEXT (all content variants MUST be tailored to this specific business and industry):\n${businessContext}`
+    : "";
 
   return callJson<AutoResearchOutput>(
     `You are an LLM approximating the output schema of karpathy/autoresearch (autonomous experiment loop).
 AutoResearch runs a program-driven hypothesis→score→select loop on GPU; you are providing an LLM-based
 estimate of content variant rankings using prior stage pipeline metrics as the objective function
-when the real Modal GPU service is unavailable. Return ONLY valid JSON.`,
+when the real Modal GPU service is unavailable. When business context is provided, every content
+variant and improvement suggestion MUST be specific to that industry, product, or service — not
+generic marketing advice. Return ONLY valid JSON.`,
     `Pipeline outputs — generate 3 ranked content optimization variants:
 
 TRIBE bottleneck: ${bottleneck?.name ?? "Prefrontal Cortex"} (score: ${bottleneck?.score ?? 50}/100)
 MiroFish avg share prob: ${avgShareProb.toFixed(2)} | velocity: ${miroFishOutput.swarmShareVelocity.toFixed(2)}x
 Lowest-converting persona: ${lowestPersona?.archetype ?? "Skeptic Analyst"} (shareProb: ${lowestPersona?.shareProb?.toFixed(2) ?? "0.40"})
 Sentiment: ${miroFishOutput.sentimentScore.toFixed(2)} | Content type: ${contentType}
+${contextBlock}
 
 Each variant should target a specific bottleneck. Make improvements concrete and actionable.
+If business context is provided, tie every improvement to that specific industry/service (e.g., for an electrician: "Show a before/after of an electrical panel upgrade", not generic advice).
 
 Return JSON:
 {
@@ -327,17 +354,23 @@ export async function runContentSummaryStage(
   url: string | null | undefined,
   tribeOutput: TribeOutput,
   miroFishOutput: MiroFishOutput,
+  businessContext?: string | null,
 ): Promise<ContentSummary> {
   const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
   const dominantNetwork = tribeOutput.dominantNetwork;
   const sentiment = miroFishOutput.sentimentScore > 0.65 ? "positive" : miroFishOutput.sentimentScore > 0.4 ? "neutral" : "negative";
+  const contextBlock = businessContext
+    ? `\n\nBUSINESS/WEBSITE CONTEXT (use this as the primary source to describe what this content is about):\n${businessContext}`
+    : "";
 
   return callJson<ContentSummary>(
     `You are a content analyst summarizing marketing content for a virality analysis report.
-Based on the content type, URL (if provided), and neural analysis outputs, produce a structured plain-language summary.
-Return ONLY valid JSON with no markdown.`,
+Based on the content type, URL (if provided), scraped website context, and neural analysis outputs,
+produce a structured plain-language summary. The "topic" field MUST accurately describe the actual
+business, product, or service — not a generic description. If business context is provided, use it
+as the ground truth for what this content is about. Return ONLY valid JSON with no markdown.`,
     `Analyze this content and produce a structured summary:
-${contentDesc}
+${contentDesc}${contextBlock}
 
 Neural analysis context:
 - Dominant brain network activated: ${dominantNetwork}
@@ -372,6 +405,7 @@ function addScoreDeltasToVariants(
 export async function generateAIViralityAnalysis(
   contentType: string,
   url: string | null | undefined,
+  businessContext?: string | null,
 ): Promise<ViralityAnalysisResult> {
   if (!openai) {
     const fallback = deterministicFallback(contentType);
@@ -383,11 +417,11 @@ export async function generateAIViralityAnalysis(
   }
 
   try {
-    const tribeOutput = await runTribeStage(contentType, url);
-    const miroFishOutput = await runMiroFishStage(tribeOutput, contentType);
+    const tribeOutput = await runTribeStage(contentType, url, businessContext);
+    const miroFishOutput = await runMiroFishStage(tribeOutput, contentType, businessContext);
     const [autoResearchOutput, contentSummary] = await Promise.all([
-      runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
-      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput).catch(() => deterministicContentSummaryFallback(contentType)),
+      runAutoResearchStage(tribeOutput, miroFishOutput, contentType, businessContext),
+      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput, businessContext).catch(() => deterministicContentSummaryFallback(contentType)),
     ]);
 
     const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
