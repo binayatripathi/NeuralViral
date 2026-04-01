@@ -9,6 +9,13 @@ import { eq, and } from "drizzle-orm";
 import { callJson } from "../lib/ai-virality-analysis";
 import { openai } from "../lib/ai-client";
 import { objectStorageClient } from "../lib/objectStorage";
+import { execFile } from "child_process";
+import { promisify } from "util";
+import { writeFile, readFile, unlink } from "fs/promises";
+import os from "os";
+import path from "path";
+
+const execFileAsync = promisify(execFile);
 
 export const videoGenerateRouter = Router();
 
@@ -24,8 +31,18 @@ interface Veo3Prompt {
   audioSfx: string;
 }
 
+interface SceneSet {
+  hookPrompt: Veo3Prompt;
+  corePrompt: Veo3Prompt;
+  ctaPrompt: Veo3Prompt;
+}
+
 interface PromptBuilderOutput {
-  variants: Veo3Prompt[];
+  variants: Array<{
+    hookPrompt: Veo3Prompt;
+    corePrompt: Veo3Prompt;
+    ctaPrompt: Veo3Prompt;
+  }>;
 }
 
 interface SwarmContext {
@@ -35,13 +52,59 @@ interface SwarmContext {
   lowestConverterArchetypes?: string[] | null;
 }
 
+interface SimulationContext {
+  productName?: string;
+  campaignGoal?: string;
+  contentType?: string;
+  ctaActionPhrase?: string;
+}
+
+/**
+ * Derives a CTA action phrase from simulation context fields.
+ * Maps common campaign goals/objectives to specific action phrases.
+ */
+function deriveCTAActionPhrase(simContext: SimulationContext): string {
+  const goal = (simContext.campaignGoal ?? "").toLowerCase();
+  const contentType = (simContext.contentType ?? "").toLowerCase();
+
+  if (goal.includes("purchase") || goal.includes("buy") || goal.includes("sale") || goal.includes("shop")) {
+    return "Shop now";
+  }
+  if (goal.includes("trial") || goal.includes("free") || goal.includes("signup") || goal.includes("sign up")) {
+    return "Try free today";
+  }
+  if (goal.includes("download") || goal.includes("app") || goal.includes("install")) {
+    return "Download now";
+  }
+  if (goal.includes("subscribe") || goal.includes("newsletter")) {
+    return "Subscribe today";
+  }
+  if (goal.includes("learn") || goal.includes("discover") || goal.includes("explore") || goal.includes("awareness")) {
+    return "Learn more";
+  }
+  if (goal.includes("book") || goal.includes("reserv") || goal.includes("appointment")) {
+    return "Book now";
+  }
+  if (goal.includes("contact") || goal.includes("call") || goal.includes("reach")) {
+    return "Contact us today";
+  }
+  if (contentType.includes("ecommerce") || contentType.includes("product")) {
+    return "Shop now";
+  }
+  if (contentType.includes("saas") || contentType.includes("software") || contentType.includes("app")) {
+    return "Start free trial";
+  }
+  return "Learn more";
+}
+
 async function buildVeo3Prompts(
   suggestionDescription: string,
   improvements: string[],
   brainRegions: Array<{ name: string; score: number; category: string }>,
   contentType: string,
   swarm?: SwarmContext,
-): Promise<Veo3Prompt[]> {
+  simContext?: SimulationContext,
+): Promise<SceneSet[]> {
   const topRegions = [...brainRegions]
     .sort((a, b) => b.score - a.score)
     .slice(0, 3)
@@ -57,110 +120,158 @@ async function buildVeo3Prompts(
     swarm.lowestConverterArchetypes?.length ? `Friction personas to address: ${swarm.lowestConverterArchetypes.join(", ")} — these archetypes ignored the content; one video variant should try to win them over` : "",
   ].filter(Boolean).join("\n") : "";
 
+  const productName = simContext?.productName ?? "the product";
+  const campaignGoal = simContext?.campaignGoal ?? "drive engagement";
+  const ctaActionPhrase = simContext?.ctaActionPhrase ?? deriveCTAActionPhrase(simContext ?? {});
+
   if (!openai) {
-    return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
+    return buildDeterministicSceneSets(suggestionDescription, improvements, contentType, productName, campaignGoal, ctaActionPhrase);
   }
+
+  const scenePromptSchema = `{
+      "prompt": "<full 50-80 word Veo 3 scene prompt>",
+      "cameraShot": "<camera/shot description>",
+      "subject": "<subject with visual details>",
+      "action": "<action/movement>",
+      "setting": "<setting/environment>",
+      "styleLighting": "<style/lighting>",
+      "audioSfx": "<audio/SFX>"
+    }`;
 
   try {
     const result = await callJson<PromptBuilderOutput>(
       `You are a Veo 3 video generation prompt engineer specializing in viral social media content.
-Your job is to create 2 distinct, high-quality Veo 3 video generation prompts based on content optimization
-suggestions AND MiroFish swarm simulation feedback. Each prompt should target a different hypothesis informed
-by the swarm data — one optimized for the highest-converting personas, one crafted to overcome the friction
-identified by ignoring/low-engagement personas.
+Your job is to create 2 distinct video variants, each consisting of 3 scene prompts (Hook ~7s, Core ~7s, CTA ~6s).
+The scenes will be stitched into a single 15-20 second video.
 
-Each prompt MUST follow this exact formula:
+Each scene prompt MUST follow this formula:
 [Camera/Shot type] + [Subject with visual details] + [Action/movement] + [Setting/Environment] + [Style/Lighting] + [Audio/SFX]
 
-Requirements:
-- Each prompt must be 75-125 words
-- Prompts must be diverse (different angles, settings, styles)
-- Use swarm insights to inform what emotion, message, or social proof each video should trigger
-- Make each variant distinct enough to test different audience hypotheses
+Scene responsibilities:
+- HOOK (Scene 1): Attention-grabbing opener. High energy, surprising visual, stops the scroll.
+- CORE (Scene 2): Main benefit or transformation. Demonstrates the key value proposition.
+- CTA (Scene 3): Campaign-specific call-to-action. End card or direct action prompt derived from the product/campaign.
+
+Variant strategy:
+- Variant 1 (Swarm Amplifier): Optimized for highest-converting swarm personas. Maximize sharing among top-responding archetypes.
+- Variant 2 (Friction Breaker): Address concerns of low-engagement personas. Add social proof, pricing signals, credibility cues.
+
 Return ONLY valid JSON.`,
       `Content optimization suggestion: "${suggestionDescription}"
 Improvements to implement: ${improvementsList}
 Top brain activation regions: ${topRegions}
 Content type: ${contentType}
+Product/brand: ${productName}
+Campaign goal: ${campaignGoal}
 ${swarmBlock ? `\nMiroFish Swarm Data:\n${swarmBlock}` : ""}
 
-Generate EXACTLY 2 Veo 3 video prompt variants. 
-Variant 1 — optimized for the highest-converting swarm personas: craft this to maximize sharing among the archetypes who responded most positively.
-Variant 2 — friction-breaker: craft this to address the concerns of low-engagement or ignoring personas, adding the social proof, pricing signals, or credibility cues they need.
+Generate EXACTLY 2 video variants, each with 3 scene prompts.
+The CTA scene MUST use the exact action phrase "${ctaActionPhrase}" for ${productName}. Do not substitute a different action phrase.
+Scene 3 (CTA) must prominently feature the text "${ctaActionPhrase}" directed at the audience.
 
 Return JSON:
 {
   "variants": [
     {
-      "prompt": "<full 75-125 word Veo 3 prompt>",
-      "cameraShot": "<camera/shot description>",
-      "subject": "<subject with visual details>",
-      "action": "<action/movement>",
-      "setting": "<setting/environment>",
-      "styleLighting": "<style/lighting>",
-      "audioSfx": "<audio/SFX>"
+      "hookPrompt": ${scenePromptSchema},
+      "corePrompt": ${scenePromptSchema},
+      "ctaPrompt": ${scenePromptSchema}
     },
     {
-      "prompt": "<full 75-125 word Veo 3 prompt>",
-      "cameraShot": "<camera/shot description>",
-      "subject": "<subject with visual details>",
-      "action": "<action/movement>",
-      "setting": "<setting/environment>",
-      "styleLighting": "<style/lighting>",
-      "audioSfx": "<audio/SFX>"
+      "hookPrompt": ${scenePromptSchema},
+      "corePrompt": ${scenePromptSchema},
+      "ctaPrompt": ${scenePromptSchema}
     }
   ]
 }`,
     );
 
     if (!result?.variants || result.variants.length === 0) {
-      return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
+      return buildDeterministicSceneSets(suggestionDescription, improvements, contentType, productName, campaignGoal);
     }
 
-    return result.variants.slice(0, 2);
+    return result.variants.slice(0, 2).map((v) => ({
+      hookPrompt: v.hookPrompt,
+      corePrompt: v.corePrompt,
+      ctaPrompt: v.ctaPrompt,
+    }));
   } catch (err) {
     console.warn("[VideoGenerate] LLM prompt builder failed, using deterministic fallback:", err instanceof Error ? err.message : String(err));
-    return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
+    return buildDeterministicSceneSets(suggestionDescription, improvements, contentType, productName, campaignGoal, ctaActionPhrase);
   }
 }
 
-function buildDeterministicPrompts(
+function buildDeterministicSceneSets(
   description: string,
   improvements: string[],
   contentType: string,
-): Veo3Prompt[] {
-  const angles = [
+  productName: string,
+  campaignGoal: string,
+  ctaActionPhrase: string = "Learn more",
+): SceneSet[] {
+
+  const sceneSets: SceneSet[] = [
     {
-      cameraShot: "Extreme close-up, macro lens, smooth dolly-in",
-      action: "reveals a striking transformation with fluid motion",
-      setting: "minimalist studio environment with dramatic negative space",
-      styleLighting: "high-contrast cinematic lighting, deep shadows with bright key light, film grain texture",
-      audioSfx: "building orchestral score with satisfying reveal sound effect and subtle ambient texture",
+      hookPrompt: {
+        prompt: `Extreme close-up macro shot — striking product reveal with fluid dolly-in motion in minimalist studio with dramatic negative space. High-contrast cinematic lighting, deep shadows with bright key light. Building orchestral score with attention-grabbing sonic impact. ${description.slice(0, 80)}`,
+        cameraShot: "Extreme close-up, macro lens, smooth dolly-in",
+        subject: `${contentType} content hook for ${improvements[0] ?? "visual impact"}`,
+        action: "reveals a striking transformation with fluid motion",
+        setting: "minimalist studio environment with dramatic negative space",
+        styleLighting: "high-contrast cinematic lighting, deep shadows with bright key light",
+        audioSfx: "building orchestral score with attention-grabbing sonic impact",
+      },
+      corePrompt: {
+        prompt: `Medium shot eye-level perspective — demonstrates clear before-and-after contrast with purposeful movement in modern lifestyle setting. Soft diffused lighting with strategic accent lights. Inspiring electronic music with subtle voice narration. Core benefit: ${improvements[1] ?? improvements[0] ?? "transform your approach"}.`,
+        cameraShot: "Medium shot, eye-level, steady cam",
+        subject: `core benefit demonstration for ${productName}`,
+        action: "demonstrates clear before-and-after contrast with purposeful movement",
+        setting: "clean modern workspace or lifestyle setting with aspirational visual cues",
+        styleLighting: "soft diffused lighting with strategic accent lights, contemporary color grading",
+        audioSfx: "inspiring electronic music with subtle voice narration",
+      },
+      ctaPrompt: {
+        prompt: `Clean product end-card shot — bold text overlay "${ctaActionPhrase}" with ${productName} branding. White background with vibrant accent color. Confident spokesperson or animated logo reveal. Uplifting branded jingle with clear call-to-action chime. Campaign goal: ${campaignGoal}.`,
+        cameraShot: "Static product shot, front-facing",
+        subject: `${productName} CTA end card with text overlay`,
+        action: `displays "${ctaActionPhrase}" with animated emphasis`,
+        setting: "clean white or brand-colored background",
+        styleLighting: "bright even lighting, vibrant brand colors",
+        audioSfx: "uplifting branded jingle with CTA chime",
+      },
     },
     {
-      cameraShot: "Overhead bird's-eye view transitioning to eye-level perspective",
-      action: "demonstrates clear before-and-after contrast with purposeful movement",
-      setting: "clean modern workspace or lifestyle setting with aspirational visual cues",
-      styleLighting: "soft diffused lighting with strategic accent lights, contemporary color grading",
-      audioSfx: "inspiring electronic music with subtle voice narration and branded sonic logo",
+      hookPrompt: {
+        prompt: `Overhead bird's-eye view transitioning to eye-level — compelling narrative with purposeful movement in aspirational setting. Contemporary color grading. Trending audio hook with viral music. ${description.slice(0, 80)}`,
+        cameraShot: "Overhead bird's-eye view transitioning to eye-level perspective",
+        subject: `${contentType} friction-breaker hook for skeptical audience`,
+        action: "demonstrates clear before-and-after contrast with purposeful movement",
+        setting: "aspirational lifestyle setting with social proof visual cues",
+        styleLighting: "bright soft lighting, contemporary color grading",
+        audioSfx: "trending audio hook with viral music",
+      },
+      corePrompt: {
+        prompt: `Testimonial-style medium close-up — real person showing results with authentic emotion in natural home or office setting. Warm natural lighting. Genuine voice with subtle background music. Social proof and credibility: ${improvements[0] ?? "proven results"}.`,
+        cameraShot: "Medium close-up, testimonial framing",
+        subject: `social proof demonstration for ${productName} with authentic persona`,
+        action: "shares authentic experience with genuine emotion",
+        setting: "natural home or modern office setting",
+        styleLighting: "warm natural lighting, authentic and unfiltered aesthetic",
+        audioSfx: "genuine voice narration with subtle inspirational background music",
+      },
+      ctaPrompt: {
+        prompt: `Split-screen comparison end card — left side shows problem state, right side shows ${productName} solution. Bold text "${ctaActionPhrase}" at ${productName} with urgency indicator. Bright high-energy lighting. Confident upbeat music with decisive CTA sound. Campaign: ${campaignGoal}.`,
+        cameraShot: "Split-screen side-by-side comparison",
+        subject: `${productName} before/after CTA with urgency messaging`,
+        action: `displays "${ctaActionPhrase}" with urgency countdown or limited offer cue`,
+        setting: "split-screen contrast layout with brand colors",
+        styleLighting: "high-energy bright lighting with brand accent colors",
+        audioSfx: "confident upbeat music with decisive CTA sound effect",
+      },
     },
   ];
 
-  return angles.map((angle, i) => {
-    const improvement = improvements[i] ?? improvements[0] ?? "enhance visual impact";
-    const subject = `a compelling ${contentType} narrative focused on ${improvement.toLowerCase()}`;
-    const prompt = `${angle.cameraShot} — ${subject} ${angle.action} in ${angle.setting.toLowerCase()}. ${angle.styleLighting}. ${angle.audioSfx}. The content implements: ${description.slice(0, 60)}...`;
-
-    return {
-      prompt: prompt.slice(0, 600),
-      cameraShot: angle.cameraShot,
-      subject,
-      action: angle.action,
-      setting: angle.setting,
-      styleLighting: angle.styleLighting,
-      audioSfx: angle.audioSfx,
-    };
-  });
+  return sceneSets;
 }
 
 // ─── Re-score a variant using LLM approximation ──────────────────────────────
@@ -252,6 +363,66 @@ async function uploadVideoToStorage(variantId: string, videoBuffer: Buffer): Pro
   return signed_url;
 }
 
+// ─── ffmpeg Scene Stitching ────────────────────────────────────────────────────
+
+/**
+ * Stitches multiple MP4 video buffers into a single MP4 using ffmpeg concat demuxer.
+ * Returns the stitched video buffer and total duration in seconds.
+ */
+async function stitchVideoScenes(sceneBuffers: Buffer[]): Promise<{ buffer: Buffer; durationSeconds: number }> {
+  const tmpDir = os.tmpdir();
+  const sessionId = `stitch-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const inputPaths: string[] = [];
+  const concatListPath = path.join(tmpDir, `${sessionId}-concat.txt`);
+  const outputPath = path.join(tmpDir, `${sessionId}-output.mp4`);
+
+  try {
+    // Write each scene buffer to a temp file
+    for (let i = 0; i < sceneBuffers.length; i++) {
+      const scenePath = path.join(tmpDir, `${sessionId}-scene-${i}.mp4`);
+      await writeFile(scenePath, sceneBuffers[i]);
+      inputPaths.push(scenePath);
+    }
+
+    // Write the ffmpeg concat list
+    const concatContent = inputPaths.map((p) => `file '${p}'`).join("\n");
+    await writeFile(concatListPath, concatContent, "utf8");
+
+    // Run ffmpeg concat (fast copy, no re-encoding)
+    await execFileAsync("ffmpeg", [
+      "-y",
+      "-f", "concat",
+      "-safe", "0",
+      "-i", concatListPath,
+      "-c", "copy",
+      outputPath,
+    ]);
+
+    // Get total duration via ffprobe
+    let durationSeconds = sceneBuffers.length * 7; // default estimate
+    try {
+      const { stdout } = await execFileAsync("ffprobe", [
+        "-v", "quiet",
+        "-print_format", "json",
+        "-show_format",
+        outputPath,
+      ]);
+      const info = JSON.parse(stdout) as { format?: { duration?: string } };
+      const d = parseFloat(info.format?.duration ?? "0");
+      if (d > 0) durationSeconds = Math.round(d);
+    } catch {
+      // non-fatal — use estimate
+    }
+
+    const buffer = await readFile(outputPath);
+    return { buffer, durationSeconds };
+  } finally {
+    // Cleanup temp files
+    const toClean = [...inputPaths, concatListPath, outputPath];
+    await Promise.all(toClean.map((p) => unlink(p).catch(() => {})));
+  }
+}
+
 // ─── Veo 3 Video Generation via Google AI Studio ──────────────────────────────
 
 const VEO3_MODEL = "veo-3.0-generate-001";
@@ -276,19 +447,27 @@ interface Veo3OperationResponse {
   };
 }
 
-async function generateVeo3Video(
+// Sample video URL used in simulation mode (no Veo 3 API key).
+// This is a publicly accessible short MP4 that browsers can play back.
+const SIMULATION_VIDEO_URL = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4";
+const SIMULATION_DURATION_SECONDS = 19;
+
+/**
+ * Generates a single Veo 3 video clip and returns its raw buffer.
+ * @param prompt - The Veo 3 prompt for this scene.
+ * @param clipDurationSeconds - Target duration for the clip (5 or 8s).
+ * In simulation mode (no API key), callers should use simulateMultiSceneVariant() instead.
+ */
+async function generateVeo3Clip(
   prompt: string,
-  variantId: string,
-): Promise<{ videoUrl: string | null; error: string | null }> {
+  clipDurationSeconds: 5 | 8 = 8,
+): Promise<{ buffer: Buffer | null; error: string | null }> {
   const apiKey = process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY;
 
   if (!apiKey) {
-    // Simulation mode: return sample video
-    await new Promise((resolve) => setTimeout(resolve, 2000 + Math.random() * 3000));
-    return {
-      videoUrl: `https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4`,
-      error: null,
-    };
+    // Should not be called in simulation mode — callers use simulateMultiSceneVariant()
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return { buffer: null, error: "Simulation mode: use simulateMultiSceneVariant instead" };
   }
 
   try {
@@ -302,7 +481,7 @@ async function generateVeo3Video(
           instances: [{ prompt }],
           parameters: {
             aspectRatio: "9:16",
-            durationSeconds: 8,
+            durationSeconds: clipDurationSeconds,
           },
         }),
         signal: AbortSignal.timeout(30_000),
@@ -312,7 +491,7 @@ async function generateVeo3Video(
     if (!createResp.ok) {
       const errText = await createResp.text();
       console.error(`[VideoGenerate] Veo 3 create failed ${createResp.status}:`, errText.slice(0, 500));
-      return { videoUrl: null, error: `Veo 3 API error ${createResp.status}: ${errText.slice(0, 200)}` };
+      return { buffer: null, error: `Veo 3 API error ${createResp.status}: ${errText.slice(0, 200)}` };
     }
 
     const operation = await createResp.json() as Veo3OperationResponse;
@@ -320,10 +499,10 @@ async function generateVeo3Video(
 
     if (!opName) {
       console.error("[VideoGenerate] Veo 3 returned no operation name:", JSON.stringify(operation).slice(0, 300));
-      return { videoUrl: null, error: "Veo 3 API returned no operation name" };
+      return { buffer: null, error: "Veo 3 API returned no operation name" };
     }
 
-    console.log(`[VideoGenerate] Veo 3 operation started: ${opName}`);
+    console.log(`[VideoGenerate] Veo 3 clip operation started: ${opName}`);
 
     // Step 2: Poll until done (max 8 minutes for Veo 3 generation)
     const maxWaitMs = 8 * 60 * 1000;
@@ -340,13 +519,13 @@ async function generateVeo3Video(
 
       if (!pollResp.ok) {
         const errText = await pollResp.text();
-        return { videoUrl: null, error: `Veo 3 poll error ${pollResp.status}: ${errText.slice(0, 200)}` };
+        return { buffer: null, error: `Veo 3 poll error ${pollResp.status}: ${errText.slice(0, 200)}` };
       }
 
       const pollData = await pollResp.json() as Veo3OperationResponse;
 
       if (pollData.error) {
-        return { videoUrl: null, error: `Veo 3 generation failed: ${pollData.error.message ?? JSON.stringify(pollData.error)}` };
+        return { buffer: null, error: `Veo 3 generation failed: ${pollData.error.message ?? JSON.stringify(pollData.error)}` };
       }
 
       if (!pollData.done) {
@@ -359,22 +538,22 @@ async function generateVeo3Video(
 
       if (!videoResponse) {
         console.error("[VideoGenerate] Veo 3 done but no generateVideoResponse:", JSON.stringify(pollData).slice(0, 500));
-        return { videoUrl: null, error: "Veo 3 returned no video response" };
+        return { buffer: null, error: "Veo 3 returned no video response" };
       }
 
       if (videoResponse.raiMediaFilteredCount && videoResponse.raiMediaFilteredCount > 0) {
         const reasons = videoResponse.raiMediaFilteredReasons?.join(", ") ?? "content policy";
-        return { videoUrl: null, error: `Video blocked by safety filters: ${reasons}` };
+        return { buffer: null, error: `Video blocked by safety filters: ${reasons}` };
       }
 
       const samples = videoResponse.generatedSamples;
       if (!samples || samples.length === 0) {
-        return { videoUrl: null, error: "Veo 3 returned no generated samples" };
+        return { buffer: null, error: "Veo 3 returned no generated samples" };
       }
 
       const video = samples[0].video;
       if (!video) {
-        return { videoUrl: null, error: "Veo 3 sample contains no video object" };
+        return { buffer: null, error: "Veo 3 sample contains no video object" };
       }
 
       // Gemini Files API URI — download the video bytes using the API key
@@ -390,40 +569,34 @@ async function generateVeo3Video(
           });
           if (!downloadResp.ok) {
             const errText = await downloadResp.text();
-            return { videoUrl: null, error: `Failed to download video from Gemini Files API: ${downloadResp.status} — ${errText.slice(0, 200)}` };
+            return { buffer: null, error: `Failed to download video from Gemini Files API: ${downloadResp.status} — ${errText.slice(0, 200)}` };
           }
           const arrayBuffer = await downloadResp.arrayBuffer();
-          const videoBuffer = Buffer.from(arrayBuffer);
-          console.log(`[VideoGenerate] Downloaded ${(videoBuffer.length / 1024 / 1024).toFixed(1)} MB from Files API, uploading to storage...`);
-          const videoUrl = await uploadVideoToStorage(variantId, videoBuffer);
-          console.log(`[VideoGenerate] Video uploaded and signed URL generated for variant ${variantId}`);
-          return { videoUrl, error: null };
+          const buf = Buffer.from(arrayBuffer);
+          console.log(`[VideoGenerate] Downloaded ${(buf.length / 1024 / 1024).toFixed(1)} MB clip from Files API`);
+          return { buffer: buf, error: null };
         } catch (downloadErr) {
           const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
           console.error("[VideoGenerate] Failed to download from Files API URI:", msg);
-          return { videoUrl: null, error: `Failed to retrieve video from Gemini Files API: ${msg}` };
+          return { buffer: null, error: `Failed to retrieve video from Gemini Files API: ${msg}` };
         }
       }
 
       if (!video.videoBytes) {
         console.error("[VideoGenerate] Veo 3 video object has no bytes:", JSON.stringify(video).slice(0, 200));
-        return { videoUrl: null, error: "Veo 3 returned no video bytes" };
+        return { buffer: null, error: "Veo 3 returned no video bytes" };
       }
 
-      // Decode and store in Replit Object Storage
-      const videoBuffer = Buffer.from(video.videoBytes, "base64");
-      console.log(`[VideoGenerate] Video generated (${(videoBuffer.length / 1024 / 1024).toFixed(1)} MB), uploading...`);
-
-      const videoUrl = await uploadVideoToStorage(variantId, videoBuffer);
-      console.log(`[VideoGenerate] Video uploaded and signed URL generated for variant ${variantId}`);
-      return { videoUrl, error: null };
+      const buf = Buffer.from(video.videoBytes, "base64");
+      console.log(`[VideoGenerate] Clip generated (${(buf.length / 1024 / 1024).toFixed(1)} MB)`);
+      return { buffer: buf, error: null };
     }
 
-    return { videoUrl: null, error: "Veo 3 generation timed out after 8 minutes" };
+    return { buffer: null, error: "Veo 3 clip generation timed out after 8 minutes" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error("[VideoGenerate] Veo 3 error:", msg);
-    return { videoUrl: null, error: `Veo 3 request failed: ${msg}` };
+    console.error("[VideoGenerate] Veo 3 clip error:", msg);
+    return { buffer: null, error: `Veo 3 request failed: ${msg}` };
   }
 }
 
@@ -481,18 +654,31 @@ videoGenerateRouter.get(
         lowestConverterArchetypes: sortedAgents.slice(-3).reverse().map((a) => a.archetype),
       };
 
-      const prompts = await buildVeo3Prompts(
+      const simContext: SimulationContext = {
+        productName: simResult?.productName as string | undefined
+          ?? simResult?.brandName as string | undefined,
+        campaignGoal: simResult?.campaignGoal as string | undefined
+          ?? simResult?.objective as string | undefined,
+        contentType,
+      };
+      simContext.ctaActionPhrase = deriveCTAActionPhrase(simContext);
+
+      const sceneSets = await buildVeo3Prompts(
         suggestion.description,
         suggestion.improvements,
         brainRegions,
         contentType,
         swarm,
+        simContext,
       );
 
+      // Return flattened prompt list for backward-compat display (hook prompt per variant)
+      // plus full scene sets for richer UI
       res.json({
         suggestionIndex,
         suggestion,
-        prompts,
+        prompts: sceneSets.map((s) => s.hookPrompt),
+        sceneSets,
       });
     } catch (err) {
       console.error("[VideoGenerate] Build prompts error:", err);
@@ -558,7 +744,6 @@ videoGenerateRouter.post(
 
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
 
-      // Extract swarm context from simulation result to inform video prompts
       const swarmAgents = (simResult?.swarmAgents ?? simResult?.swarmPersonas) as Array<{ archetype: string; shareProb: number; action?: string }> | undefined;
       const sortedAgents = swarmAgents ? [...swarmAgents].sort((a, b) => b.shareProb - a.shareProb) : [];
       const swarm: SwarmContext = {
@@ -568,25 +753,58 @@ videoGenerateRouter.post(
         lowestConverterArchetypes: sortedAgents.slice(-3).reverse().map((a) => a.archetype),
       };
 
-      // Build or use user-provided prompts (2 variants)
-      let prompts: Veo3Prompt[];
+      const simContext: SimulationContext = {
+        productName: simResult?.productName as string | undefined
+          ?? simResult?.brandName as string | undefined,
+        campaignGoal: simResult?.campaignGoal as string | undefined
+          ?? simResult?.objective as string | undefined,
+        contentType: "video",
+      };
+      simContext.ctaActionPhrase = deriveCTAActionPhrase(simContext);
+
+      // Build or use user-provided scene sets (2 variants)
+      let sceneSets: SceneSet[];
       if (userPrompts && userPrompts.length === 2) {
-        prompts = userPrompts.map((p, i) => ({
-          prompt: p,
-          cameraShot: `Variant ${i + 1}`,
-          subject: suggestion.description,
-          action: suggestion.improvements[0] ?? "",
-          setting: "",
-          styleLighting: "",
-          audioSfx: "",
+        // User provided custom prompts — wrap them as hook prompts with stub core/CTA
+        const productName = simContext.productName ?? "the product";
+        const campaignGoal = simContext.campaignGoal ?? "drive engagement";
+        sceneSets = userPrompts.map((p, i) => ({
+          hookPrompt: {
+            prompt: p,
+            cameraShot: `Variant ${i + 1} hook`,
+            subject: suggestion.description,
+            action: suggestion.improvements[0] ?? "",
+            setting: "",
+            styleLighting: "",
+            audioSfx: "",
+          },
+          corePrompt: {
+            prompt: `Medium shot — ${suggestion.description} demonstrating core benefit. ${suggestion.improvements[1] ?? suggestion.improvements[0] ?? ""}`,
+            cameraShot: "Medium shot",
+            subject: suggestion.description,
+            action: "demonstrates value",
+            setting: "modern setting",
+            styleLighting: "natural lighting",
+            audioSfx: "ambient music",
+          },
+          ctaPrompt: {
+            prompt: `Clean end card — "${i === 0 ? "Try free today" : "Shop now"}" for ${productName}. ${campaignGoal}.`,
+            cameraShot: "Static product shot",
+            subject: `${productName} CTA`,
+            action: "call to action",
+            setting: "branded background",
+            styleLighting: "bright even lighting",
+            audioSfx: "branded jingle",
+          },
         }));
       } else {
-        prompts = await buildVeo3Prompts(
+        sceneSets = await buildVeo3Prompts(
           suggestion.description,
           suggestion.improvements,
           brainRegions,
           "video",
           swarm,
+          simContext,
         );
       }
 
@@ -600,7 +818,7 @@ videoGenerateRouter.post(
             userId: req.user!.id,
             suggestionIndex,
             variantIndex: i,
-            prompt: prompts[i]?.prompt ?? "",
+            prompt: sceneSets[i]?.hookPrompt.prompt ?? "",
             status: "queued",
             originalScore: suggestion.score,
           })
@@ -622,59 +840,126 @@ videoGenerateRouter.post(
 
       sendEvent({ type: "started", variantIds: insertedIds });
 
-      // Generate each variant sequentially (Veo 3 is already async internally)
+      const hasApiKey = !!(process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY);
+
+      // Generate each variant sequentially — 3 scenes per variant
       for (let i = 0; i < 2; i++) {
         const variantId = insertedIds[i];
-        const prompt = prompts[i]?.prompt ?? "";
+        const sceneSet = sceneSets[i];
+        if (!sceneSet) continue;
 
         await db
           .update(generatedVariantsTable)
           .set({ status: "generating" })
           .where(eq(generatedVariantsTable.id, variantId));
 
-        sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId });
+        sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
 
         try {
-          const [videoResult, predictedScore] = await Promise.all([
-            generateVeo3Video(prompt, variantId),
-            rescoreVariant(prompt, suggestion.score, suggestion.improvements),
-          ]);
+          let videoUrl: string;
+          let durationSeconds: number;
 
-          if (videoResult.error || !videoResult.videoUrl) {
-            await db
-              .update(generatedVariantsTable)
-              .set({ status: "failed", errorMessage: videoResult.error ?? "No video URL returned" })
-              .where(eq(generatedVariantsTable.id, variantId));
+          if (!hasApiKey) {
+            // ── Simulation mode ───────────────────────────────────────────────
+            // Emit per-stage progress events to exercise frontend UI, then use
+            // a known-good public sample URL instead of stitching stub clips.
+            console.log(`[VideoGenerate] Variant ${i}: simulation mode — emitting per-stage progress`);
 
-            sendEvent({ type: "progress", variantIndex: i, status: "failed", variantId, error: videoResult.error });
+            await new Promise((r) => setTimeout(r, 800 + Math.random() * 400));
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
+
+            await new Promise((r) => setTimeout(r, 900 + Math.random() * 400));
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "core" });
+
+            await new Promise((r) => setTimeout(r, 900 + Math.random() * 400));
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "cta" });
+
+            await new Promise((r) => setTimeout(r, 500 + Math.random() * 300));
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "stitching" });
+            await new Promise((r) => setTimeout(r, 400));
+
+            videoUrl = SIMULATION_VIDEO_URL;
+            durationSeconds = SIMULATION_DURATION_SECONDS;
           } else {
-            await db
-              .update(generatedVariantsTable)
-              .set({
-                status: "ready",
-                videoUrl: videoResult.videoUrl,
-                predictedScore,
-              })
-              .where(eq(generatedVariantsTable.id, variantId));
+            // ── Real Veo 3 generation mode ────────────────────────────────────
+            // Scene 1: Hook (8s)
+            console.log(`[VideoGenerate] Variant ${i}: generating hook scene`);
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
+            const hookResult = await generateVeo3Clip(sceneSet.hookPrompt.prompt, 8);
+            if (hookResult.error || !hookResult.buffer) {
+              throw new Error(hookResult.error ?? "Hook scene generation failed");
+            }
 
-            sendEvent({
-              type: "progress",
-              variantIndex: i,
-              status: "ready",
-              variantId,
-              videoUrl: videoResult.videoUrl,
-              predictedScore,
-              originalScore: suggestion.score,
-              scoreDelta: predictedScore - suggestion.score,
-            });
+            // Scene 2: Core message (5s)
+            console.log(`[VideoGenerate] Variant ${i}: generating core scene`);
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "core" });
+            // Core 5s: Hook(8) + Core(5) + CTA(5) = 18s — within 15-20s target
+            const coreResult = await generateVeo3Clip(sceneSet.corePrompt.prompt, 5);
+            if (coreResult.error || !coreResult.buffer) {
+              throw new Error(coreResult.error ?? "Core scene generation failed");
+            }
+
+            // Scene 3: CTA (5s — punchier end card)
+            console.log(`[VideoGenerate] Variant ${i}: generating CTA scene`);
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "cta" });
+            const ctaResult = await generateVeo3Clip(sceneSet.ctaPrompt.prompt, 5);
+            if (ctaResult.error || !ctaResult.buffer) {
+              throw new Error(ctaResult.error ?? "CTA scene generation failed");
+            }
+
+            // Stitch scenes (8 + 5 + 5 = ~18s — firmly within 15-20s requirement)
+            console.log(`[VideoGenerate] Variant ${i}: stitching scenes`);
+            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "stitching" });
+
+            const stitchResult = await stitchVideoScenes([hookResult.buffer, coreResult.buffer, ctaResult.buffer]);
+            const stitchedBuffer = stitchResult.buffer;
+            // ffprobe gives actual duration; fall back to clip target sum (8+5+5=18s)
+            durationSeconds = stitchResult.durationSeconds > 0 ? stitchResult.durationSeconds : (8 + 5 + 5);
+
+            // Upload stitched video
+            console.log(`[VideoGenerate] Variant ${i}: uploading (${(stitchedBuffer.length / 1024 / 1024).toFixed(1)} MB, ~${durationSeconds}s)`);
+            videoUrl = await uploadVideoToStorage(variantId, stitchedBuffer);
           }
+
+          if (!videoUrl) {
+            throw new Error("No video URL available after generation");
+          }
+
+          const predictedScore = await rescoreVariant(
+            sceneSet.hookPrompt.prompt,
+            suggestion.score,
+            suggestion.improvements,
+          );
+
+          await db
+            .update(generatedVariantsTable)
+            .set({
+              status: "ready",
+              videoUrl,
+              predictedScore,
+              durationSeconds,
+            })
+            .where(eq(generatedVariantsTable.id, variantId));
+
+          sendEvent({
+            type: "progress",
+            variantIndex: i,
+            status: "ready",
+            variantId,
+            videoUrl,
+            predictedScore,
+            originalScore: suggestion.score,
+            scoreDelta: predictedScore - suggestion.score,
+            durationSeconds,
+            stage: "ready",
+          });
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
           await db
             .update(generatedVariantsTable)
             .set({ status: "failed", errorMessage: errMsg })
             .where(eq(generatedVariantsTable.id, variantId));
-          sendEvent({ type: "progress", variantIndex: i, status: "failed", variantId, error: errMsg });
+          sendEvent({ type: "progress", variantIndex: i, status: "failed", variantId, error: errMsg, stage: "failed" });
         }
       }
 

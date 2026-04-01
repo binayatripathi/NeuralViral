@@ -151,6 +151,7 @@ export const generatedVariantsTable = pgTable("generated_variants", {
   thumbnailUrl: text("thumbnail_url"),
   predictedScore: integer("predicted_score"),
   originalScore: integer("original_score"), // the original suggestion score for delta display
+  durationSeconds: integer("duration_seconds"), // total stitched video duration in seconds
   errorMessage: text("error_message"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
