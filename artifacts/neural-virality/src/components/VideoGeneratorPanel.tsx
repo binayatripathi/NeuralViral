@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
-  Video, Sparkles, Play, Pause, Send, X, Edit2, Check,
-  RefreshCw, Lock, ChevronDown, ChevronUp, TrendingUp, TrendingDown, Minus,
+  Video, Sparkles, Play, Send, Edit2, Check,
+  RefreshCw, Lock, ChevronUp, TrendingUp, TrendingDown, Minus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { VideoModal } from "@/components/VideoModal";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -80,45 +81,30 @@ function ScoreDelta({ delta }: { delta: number }) {
   );
 }
 
-function VideoPlayer({ url, label }: { url: string; label: string }) {
-  const [playing, setPlaying] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  const toggle = () => {
-    if (!videoRef.current) return;
-    if (playing) {
-      videoRef.current.pause();
-      setPlaying(false);
-    } else {
-      videoRef.current.play();
-      setPlaying(true);
-    }
-  };
-
+function VideoThumbnail({ url, label, onClick }: { url: string; label: string; onClick: () => void }) {
   return (
-    <div className="relative rounded-xl overflow-hidden bg-black/40 border border-white/10 aspect-video">
+    <button
+      onClick={onClick}
+      className="relative rounded-xl overflow-hidden bg-black/40 border border-white/10 aspect-video w-full group focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
+      aria-label={`Open ${label} in full-screen player`}
+    >
       <video
-        ref={videoRef}
         src={url}
-        className="w-full h-full object-cover"
-        onEnded={() => setPlaying(false)}
-        onPause={() => setPlaying(false)}
+        className="w-full h-full object-cover pointer-events-none"
         playsInline
         preload="metadata"
+        muted
       />
-      <button
-        onClick={toggle}
-        className="absolute inset-0 flex items-center justify-center group"
-        aria-label={playing ? "Pause" : "Play"}
-      >
-        <div className={`w-12 h-12 rounded-full bg-black/60 flex items-center justify-center transition-opacity ${playing ? "opacity-0 group-hover:opacity-100" : "opacity-100"}`}>
-          {playing ? <Pause className="w-5 h-5 text-white" /> : <Play className="w-5 h-5 text-white ml-0.5" />}
+      <div className="absolute inset-0 bg-black/30 group-hover:bg-black/20 transition-colors" />
+      <div className="absolute inset-0 flex items-center justify-center">
+        <div className="w-12 h-12 rounded-full bg-black/60 border border-white/20 flex items-center justify-center group-hover:scale-110 transition-transform">
+          <Play className="w-5 h-5 text-white ml-0.5" />
         </div>
-      </button>
+      </div>
       <div className="absolute bottom-2 left-2 right-2 flex items-center gap-2">
         <Badge className="bg-black/70 text-white border-0 text-xs">{label}</Badge>
       </div>
-    </div>
+    </button>
   );
 }
 
@@ -142,6 +128,7 @@ export function VideoGeneratorPanel({
   existingVariants = [],
 }: VideoGeneratorPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [modalVideo, setModalVideo] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
   const [prompts, setPrompts] = useState<Veo3Prompt[] | null>(null);
   const [editedPrompts, setEditedPrompts] = useState<string[]>([]);
   const [isLoadingPrompts, setIsLoadingPrompts] = useState(false);
@@ -517,9 +504,16 @@ export function VideoGeneratorPanel({
                             <p className="text-xs font-semibold text-purple-400">{variantLabel}</p>
                             <p className="text-[10px] text-muted-foreground">{variantDesc}</p>
                           </div>
-                          <VideoPlayer
+                          <VideoThumbnail
                             url={v.videoUrl!}
                             label={variantLabel}
+                            onClick={() =>
+                              setModalVideo({
+                                url: v.videoUrl!,
+                                title: variantLabel,
+                                subtitle: [variantDesc, v.predictedScore != null ? `${v.predictedScore} NVS` : null].filter(Boolean).join(" · "),
+                              })
+                            }
                           />
 
                           {/* Score display */}
@@ -574,6 +568,14 @@ export function VideoGeneratorPanel({
           )}
         </div>
       )}
+
+      <VideoModal
+        isOpen={modalVideo !== null}
+        onClose={() => setModalVideo(null)}
+        videoUrl={modalVideo?.url ?? ""}
+        title={modalVideo?.title}
+        subtitle={modalVideo?.subtitle}
+      />
     </div>
   );
 }
