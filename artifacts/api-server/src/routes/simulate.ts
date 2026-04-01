@@ -12,33 +12,12 @@ import {
   runAutoResearchStage,
   runContentSummaryStage,
   deterministicContentSummaryFallback,
-  fetchUrlMetadata,
-  analyzeContentWithVision,
   type TribeOutput,
   type MiroFishOutput,
   type ContentSummary,
 } from "../lib/ai-virality-analysis";
 
 export const simulateRouter = Router();
-
-// Simple in-memory TTL cache for usage quota DB lookups (30s TTL per user)
-interface CacheEntry<T> { value: T; expiresAt: number; }
-function makeCache<T>(ttlMs: number) {
-  const store = new Map<string, CacheEntry<T>>();
-  return {
-    get(key: string): T | undefined {
-      const entry = store.get(key);
-      if (!entry) return undefined;
-      if (Date.now() > entry.expiresAt) { store.delete(key); return undefined; }
-      return entry.value;
-    },
-    set(key: string, value: T): void {
-      store.set(key, { value, expiresAt: Date.now() + ttlMs });
-    },
-    delete(key: string): void { store.delete(key); },
-  };
-}
-const usageCache = makeCache<object>(30_000);
 
 // Multer setup — store in /tmp/uploads
 const uploadDir = "/tmp/neural-virality-uploads";
@@ -168,61 +147,6 @@ async function checkAndIncrementUsage(userId: string): Promise<{ allowed: boolea
   return { allowed: true };
 }
 
-// Serve uploaded file content (auth-gated, owner-only)
-simulateRouter.get("/uploads/:uploadId/file", async (req: Request, res: Response) => {
-  try {
-    if (!req.isAuthenticated()) {
-      res.status(401).json({ error: "Login required" });
-      return;
-    }
-
-    const [upload] = await db
-      .select()
-      .from(uploadsTable)
-      .where(eq(uploadsTable.id, req.params.uploadId));
-
-    if (!upload || !upload.filePath) {
-      res.status(404).json({ error: "Not found" });
-      return;
-    }
-
-    // Ownership check
-    if (upload.userId !== req.user?.id) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-
-    if (!fs.existsSync(upload.filePath)) {
-      res.status(410).json({ error: "File no longer available" });
-      return;
-    }
-
-    // Derive a proper MIME type from the file extension
-    const ext = upload.filename ? path.extname(upload.filename).toLowerCase() : "";
-    const extMimeMap: Record<string, string> = {
-      ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-      ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
-      ".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo",
-      ".webm": "video/webm", ".mkv": "video/x-matroska",
-      ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
-    };
-    const mimeType = extMimeMap[ext] ?? (
-      upload.contentType === "video" ? "video/mp4" :
-      upload.contentType === "image" ? "image/jpeg" :
-      upload.contentType === "audio" ? "audio/mpeg" :
-      "application/octet-stream"
-    );
-    res.setHeader("Content-Type", mimeType);
-    res.setHeader("Content-Disposition", `inline; filename="${upload.filename || "content"}"`);
-    res.setHeader("Cache-Control", "private, max-age=3600");
-    const stream = fs.createReadStream(upload.filePath);
-    stream.pipe(res);
-  } catch (err) {
-    console.error("Serve upload file error:", err);
-    res.status(500).json({ error: "Failed to serve file" });
-  }
-});
-
 // Start simulation
 simulateRouter.post("/simulate", async (req: Request, res: Response) => {
   try {
@@ -231,7 +155,6 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
       isDemo?: boolean;
       demo?: boolean;
       goal?: "virality" | "ctr" | "recall";
-      userDescription?: string;
     };
     const uploadId = body.uploadId ?? "";
 
@@ -271,8 +194,6 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
         });
         return;
       }
-      // Invalidate usage cache so next /usage call reflects the incremented counter
-      usageCache.delete(`usage:${req.user!.id}`);
     }
 
     // For demo mode with no uploadId, create a placeholder demo upload
@@ -312,10 +233,7 @@ simulateRouter.post("/simulate", async (req: Request, res: Response) => {
     }
 
     const goal = (["virality", "ctr", "recall"].includes(body.goal ?? "")) ? (body.goal as OptimizationGoal) : "virality";
-    const userDescription = typeof body.userDescription === "string" && body.userDescription.trim()
-      ? body.userDescription.trim()
-      : undefined;
-    runSimulationPipeline(simulation.id, resolvedUploadId, goal, userDescription).catch((err) => {
+    runSimulationPipeline(simulation.id, resolvedUploadId, goal).catch((err) => {
       console.error(`Simulation ${simulation.id} pipeline error:`, err);
     });
 
@@ -353,8 +271,6 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
       .from(uploadsTable)
       .where(eq(uploadsTable.id, sim.uploadId));
 
-    // Include uploadId so the client can build an upload file URL for media with a filePath
-    const hasUploadedFile = !!(upload?.filePath && upload.filePath.length > 0);
     res.json({
       id: sim.id,
       status: sim.status,
@@ -362,7 +278,6 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
       contentType: upload?.contentType ?? "unknown",
       filename: upload?.filename ?? null,
       url: upload?.url ?? null,
-      uploadId: hasUploadedFile ? sim.uploadId : null,
       shareToken: sim.shareToken ?? null,
       result: sim.result ?? null,
     });
@@ -436,13 +351,6 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
   }
 
   try {
-    const cacheKey = `usage:${req.user.id}`;
-    const cached = usageCache.get(cacheKey);
-    if (cached) {
-      res.json(cached);
-      return;
-    }
-
     const [user] = await db
       .select()
       .from(usersTable)
@@ -456,9 +364,7 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
     const now = new Date();
     const resetDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-    const result = { used, limit, tier, resetDate: resetDate.toISOString() };
-    usageCache.set(cacheKey, result);
-    res.json(result);
+    res.json({ used, limit, tier, resetDate: resetDate.toISOString() });
   } catch (err) {
     console.error("Usage error:", err);
     res.status(500).json({ error: "Failed to get usage" });
@@ -543,7 +449,6 @@ async function ensureContentSummary(
   contentType: string,
   contentUrl: string | null,
   brainRegions: Array<{ name: string; score: number; category: string }> = [],
-  contentDescription?: string | null,
 ): Promise<ContentSummary> {
   if (existing) return existing;
   // Build minimal tribe/mirofish-like context from available brain region data
@@ -566,9 +471,8 @@ async function ensureContentSummary(
     propagationFactor: 0.5,
     sentimentScore,
   };
-  const desc = contentDescription ?? (contentUrl ? await fetchUrlMetadata(contentUrl).catch(() => null) : null);
   try {
-    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish, desc);
+    return await runContentSummaryStage(contentType, contentUrl, fakeTribe, fakeMiroFish);
   } catch {
     return deterministicContentSummaryFallback(contentType);
   }
@@ -586,7 +490,6 @@ async function runSimulationPipeline(
   simulationId: string,
   uploadId: string,
   goal: OptimizationGoal = "virality",
-  userDescription?: string,
 ): Promise<void> {
   const updateStatus = async (
     status: string,
@@ -629,33 +532,12 @@ async function runSimulationPipeline(
     // TRIBE_ENDPOINT_URL must also be set; MODAL_TOKEN_ID alone is not enough (endpoints need deployment).
 
     let modalFailed = false;
-    let pipelineContentDescription: string | null = userDescription ?? null;
-    let visionAnalysisExcerpt: string | null = null;
-
-    // Run computer-vision analysis when a real file was uploaded (not demo, not URL-only)
-    if (!isDemo && upload?.filePath && upload.filePath.length > 0) {
-      try {
-        await updateStatus("running_vision", 8, "Vision Analysis: Analyzing uploaded content with GPT-4o…");
-        const visionDesc = await analyzeContentWithVision(upload.filePath, upload.contentType);
-        if (visionDesc) {
-          visionAnalysisExcerpt = visionDesc;
-          // Combine user description + vision analysis into pipeline context
-          pipelineContentDescription = userDescription
-            ? `${userDescription}\n\nVision Analysis:\n${visionDesc}`
-            : visionDesc;
-          console.log(`[NeuralViral] Vision analysis complete for ${simulationId} (${visionDesc.length} chars)`);
-        }
-      } catch (visionErr) {
-        console.warn(`[NeuralViral] Vision analysis failed, continuing without it:`, visionErr instanceof Error ? visionErr.message : String(visionErr));
-      }
-    }
-
     if (process.env.MODAL_TOKEN_ID && process.env.TRIBE_ENDPOINT_URL && upload && !isDemo) {
       try {
         await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
         await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
         await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
-        result = await callModalServices(upload, pipelineContentDescription);
+        result = await callModalServices(upload);
         inferenceMode = "gpu";
       } catch (modalErr) {
         const reason = modalErr instanceof Error ? modalErr.message : String(modalErr);
@@ -671,20 +553,13 @@ async function runSimulationPipeline(
         } else {
           await updateStatus("running_tribe", 15, "TRIBE v2 (stage 1/3): Encoding fMRI cortical activation scores…");
         }
-        // Only fetch URL metadata if we don't already have content description from vision/user
-        if (!pipelineContentDescription && contentUrl) {
-          pipelineContentDescription = await fetchUrlMetadata(contentUrl).catch(() => null);
-        }
-        if (pipelineContentDescription) {
-          console.log(`[NeuralViral] Pipeline content description:`, pipelineContentDescription.slice(0, 200));
-        }
-        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl, pipelineContentDescription);
+        const tribeOutput: TribeOutput = await runTribeStage(contentType, contentUrl);
         await updateStatus("running_mirofish", 45, "MiroFish (stage 2/3): TRIBE priors → multi-agent social simulation…");
         const miroFishOutput: MiroFishOutput = await runMiroFishStage(tribeOutput, contentType);
         await updateStatus("running_autoresearch", 75, "AutoResearch (stage 3/3): Swarm envelope → content optimization loop…");
         const [autoResearchOutput, contentSummary] = await Promise.all([
-          runAutoResearchStage(tribeOutput, miroFishOutput, contentType, pipelineContentDescription),
-          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput, pipelineContentDescription).catch(() => null),
+          runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
+          runContentSummaryStage(contentType, contentUrl, tribeOutput, miroFishOutput).catch(() => null),
         ]);
         const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
         const neuralViralityScore = Math.min(99, Math.max(10, Math.round(
@@ -744,7 +619,7 @@ async function runSimulationPipeline(
       const existingSummary = result.contentSummary as ContentSummary | null | undefined;
 
       const [enrichedSummary] = await Promise.all([
-        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions, pipelineContentDescription),
+        ensureContentSummary(existingSummary, contentType, contentUrl, brainRegions),
       ]);
 
       result = {
@@ -752,8 +627,6 @@ async function runSimulationPipeline(
         contentSummary: enrichedSummary,
         contentVariants: enrichAndSortVariants(rawVariants, baseScore, brainRegions, goal),
         optimizationGoal: goal,
-        ...(visionAnalysisExcerpt ? { visionAnalysis: visionAnalysisExcerpt } : {}),
-        ...(userDescription ? { userDescription } : {}),
       };
     }
 
@@ -853,7 +726,7 @@ async function readFileAsBase64(filePath: string): Promise<string | null> {
   }
 }
 
-async function callModalServices(upload: UploadRecord, contentDescription?: string | null): Promise<Record<string, unknown>> {
+async function callModalServices(upload: UploadRecord): Promise<Record<string, unknown>> {
   const axios = (await import("axios")).default;
 
   // Endpoint URLs must be set explicitly as environment variables after modal deploy.
@@ -884,7 +757,6 @@ async function callModalServices(upload: UploadRecord, contentDescription?: stri
     file_b64,
     url: file_b64 ? null : (upload.url ?? null),
     content_type: upload.contentType,
-    ...(contentDescription ? { content_description: contentDescription } : {}),
   };
 
   // Stage 1: TRIBE v2 cortical encoding
@@ -907,7 +779,7 @@ async function callModalServices(upload: UploadRecord, contentDescription?: stri
   const mirofishPayload = {
     ...payload,
     tribe_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
-    content_description: contentDescription ?? `${upload.contentType} content`,
+    content_description: `${upload.contentType} advertisement`,
   };
   try {
     const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 180_000 });
@@ -930,7 +802,6 @@ async function callModalServices(upload: UploadRecord, contentDescription?: stri
     share_probability: Number((mirofishData as { share_probability?: number }).share_probability ?? 0.4),
     swarm_reactions: swarmReactions,
     num_variants: 3,
-    ...(contentDescription ? { content_description: contentDescription } : {}),
   };
   let autoData: Record<string, unknown>;
   try {
@@ -944,26 +815,36 @@ async function callModalServices(upload: UploadRecord, contentDescription?: stri
     );
   }
 
-  // Normalise MiroFish swarm_personas → frontend schema {name, age, archetype, shareProb, reaction, reactionType}.
+  // Normalise MiroFish swarm_personas → frontend schema {name, age, archetype, shareProb, reaction}.
   // MiroFish returns: {persona, platform, share_probability, sentiment}
-  // Frontend expects exactly 20 personas with typed reactions.
+  // Frontend Result.tsx expects: {name, age, archetype, shareProb, reaction}
   type RawSwarmPersona = {
     persona?: string;
     platform?: string;
     share_probability?: number;
     sentiment?: string;
+    // passthrough if already normalised
     name?: string;
     age?: number;
     archetype?: string;
     shareProb?: number;
     reaction?: string;
-    reactionType?: string;
   };
-
-  type ReactionType = "like" | "comment" | "intent_to_buy" | "question" | "anger" | "share" | "wow" | "scroll_past";
-
   const rawPersonas: RawSwarmPersona[] = (mirofishData as { swarm_personas?: RawSwarmPersona[] }).swarm_personas ?? [];
-
+  const sentimentReactions: Record<string, string[]> = {
+    positive: [
+      "This is exactly what I needed to see!", "I'm sharing this immediately.", "Genuinely impressed — this hits different.",
+      "Can't stop rewatching this.", "This brand just earned a loyal customer.",
+    ],
+    neutral: [
+      "Interesting concept, I'll think about it.", "Not bad — might check out their site.", "Has potential, just not for me right now.",
+      "Could be something here, will revisit.", "Solid execution, not overly excited.",
+    ],
+    negative: [
+      "Doesn't resonate with me at all.", "I've seen this kind of thing before.", "Skipping — not my vibe.",
+      "Not compelling enough to share.", "Feels generic — nothing new here.",
+    ],
+  };
   const ARCHETYPE_AGES: Record<string, number> = {
     "Tech Early Adopter": 28, "Gen-Z Creator": 21, "Urban Professional": 34,
     "Skeptical Parent": 42, "Gaming Streamer": 25, "Fashion Blogger": 27,
@@ -973,169 +854,23 @@ async function callModalServices(upload: UploadRecord, contentDescription?: stri
     "Crypto Native": 27, "Sports Fan": 32, "DIY Maker": 40,
     "Baby Boomer Executive": 58, "Suburban Parent": 44,
   };
-
-  const PLACEHOLDER_ARCHETYPES = Object.keys(ARCHETYPE_AGES);
-
-  const REACTION_TEXT: Record<ReactionType, string[]> = {
-    like: [
-      "Okay this actually slaps — I double-tapped so fast.",
-      "Saved. This is genuinely good content.",
-      "Finally a brand that gets it. Liked and bookmarked.",
-      "Not usually one to engage but this earned a like from me.",
-      "Clean execution, solid vibe. Easy like.",
-    ],
-    comment: [
-      "Dropping a comment because this actually made me stop scrolling.",
-      "This is exactly the kind of content we need more of. Commenting to boost.",
-      "The way this was put together is honestly impressive — had to say something.",
-      "Came for the thumbnail, stayed for the whole thing. Solid work.",
-      "Left a comment just because I felt like the creator deserved the engagement.",
-    ],
-    intent_to_buy: [
-      "Okay I need this in my life. Where do I actually buy it?",
-      "Watched this three times. Already have the tab open. Take my money.",
-      "I wasn't planning on spending today but here we are. Adding to cart.",
-      "This hit different. I'm checking out right after this.",
-      "100% converting on this. Exactly what I've been looking for.",
-    ],
-    question: [
-      "Wait — does this actually work or is this just marketing?",
-      "Curious what the actual price point is — anyone know?",
-      "Is this available outside the US? Asking for a friend (me).",
-      "How long does it take to see results with something like this?",
-      "Genuinely interested — is there a trial or sample I can try first?",
-    ],
-    anger: [
-      "This feels manipulative. Hard pass.",
-      "Another brand using this exact same playbook. So tired of it.",
-      "Who approved this? It's tone-deaf and out of touch.",
-      "The audacity of this ad is actually kind of impressive in the worst way.",
-      "Blocked. I'm done seeing this kind of thing in my feed.",
-    ],
-    share: [
-      "Sending this to literally everyone I know right now.",
-      "Already forwarded this to my group chat. This needs to spread.",
-      "Resharing because more people need to see this. You're welcome.",
-      "Shared to my story — my followers will love this.",
-      "This is the rare piece of content I actually want to put my name on by sharing.",
-    ],
-    wow: [
-      "Wait WHAT. I did not expect that. Absolutely not.",
-      "My jaw dropped. I've replayed this like five times.",
-      "This broke my brain in the best possible way.",
-      "No way this is real. I'm stunned.",
-      "Okay that ending was genuinely unexpected. Whoa.",
-    ],
-    scroll_past: [
-      "Eh — not really for me. Moving on.",
-      "Seen something like this before. Scrolling.",
-      "Doesn't feel relevant right now.",
-      "Not compelling enough to stop for.",
-      "Nothing here grabbed me. Next.",
-    ],
-  };
-
-  // Sentiment → base weighted reaction type probabilities
-  const SENTIMENT_REACTION_WEIGHTS: Record<string, Record<ReactionType, number>> = {
-    positive: { like: 0.30, comment: 0.15, intent_to_buy: 0.20, question: 0.10, anger: 0.01, share: 0.12, wow: 0.10, scroll_past: 0.02 },
-    neutral:  { like: 0.15, comment: 0.15, intent_to_buy: 0.10, question: 0.15, anger: 0.05, share: 0.05, wow: 0.05, scroll_past: 0.30 },
-    negative: { like: 0.02, comment: 0.10, intent_to_buy: 0.02, question: 0.08, anger: 0.40, share: 0.03, wow: 0.05, scroll_past: 0.30 },
-  };
-
-  // Archetype-specific modifiers that boost certain reaction types (additive deltas)
-  const ARCHETYPE_REACTION_MODS: Record<string, Partial<Record<ReactionType, number>>> = {
-    "Deal Hunter":               { intent_to_buy: +0.20, question: +0.10, scroll_past: -0.10 },
-    "Small Business Owner":      { intent_to_buy: +0.15, question: +0.10 },
-    "Baby Boomer Executive":     { intent_to_buy: +0.10, scroll_past: +0.10 },
-    "Suburban Parent":           { intent_to_buy: +0.08, question: +0.08 },
-    "Gen-Z Creator":             { share: +0.20, wow: +0.10, scroll_past: -0.10 },
-    "Gaming Streamer":           { wow: +0.15, share: +0.10, comment: +0.05 },
-    "Fashion Blogger":           { share: +0.18, wow: +0.08, like: +0.05 },
-    "Crypto Native":             { wow: +0.12, anger: +0.08, share: +0.10 },
-    "Political Activist":        { anger: +0.15, share: +0.12, comment: +0.08 },
-    "Skeptical Parent":          { anger: +0.10, question: +0.12, scroll_past: +0.08 },
-    "Rural Traditionalist":      { anger: +0.08, scroll_past: +0.12 },
-    "Urban Professional":        { like: +0.08, comment: +0.08 },
-    "Health Professional":       { question: +0.15, like: +0.05 },
-    "Eco-Conscious Millennial":  { like: +0.08, share: +0.10, anger: +0.05 },
-    "Tech Early Adopter":        { wow: +0.10, like: +0.08, intent_to_buy: +0.08 },
-    "Fitness Enthusiast":        { like: +0.10, share: +0.08 },
-    "Food and Culture Writer":   { comment: +0.12, share: +0.08, wow: +0.05 },
-    "College Student":           { wow: +0.08, share: +0.10, scroll_past: +0.05 },
-    "Sports Fan":                { like: +0.08, wow: +0.08, share: +0.05 },
-    "DIY Maker":                 { question: +0.12, intent_to_buy: +0.10 },
-  };
-
   function pickRandom<T>(arr: T[], seed: number): T {
     return arr[Math.abs(seed) % arr.length];
   }
-
-  function pickReactionType(sentiment: string, archetype: string, seed: number): ReactionType {
-    const base = SENTIMENT_REACTION_WEIGHTS[sentiment] ?? SENTIMENT_REACTION_WEIGHTS.neutral;
-    const mods = ARCHETYPE_REACTION_MODS[archetype] ?? {};
-    // Apply archetype modifiers on top of base weights
-    const blended: Record<ReactionType, number> = { ...base };
-    for (const [type, delta] of Object.entries(mods) as [ReactionType, number][]) {
-      blended[type] = Math.max(0, (blended[type] ?? 0) + delta);
-    }
-    const entries = Object.entries(blended) as [ReactionType, number][];
-    // deterministic weighted pick using seed
-    const hash = Math.abs(seed * 2654435761) % 10000;
-    const total = entries.reduce((s, [, w]) => s + w, 0);
-    let cumulative = 0;
-    for (const [type, weight] of entries) {
-      cumulative += (weight / total) * 10000;
-      if (hash < cumulative) return type;
-    }
-    return "scroll_past";
-  }
-
-  const normalisePersona = (p: RawSwarmPersona, i: number) => {
-    if (p.name && p.shareProb !== undefined && p.reactionType) return p as Required<RawSwarmPersona>;
+  const swarmPersonas = rawPersonas.map((p, i) => {
+    if (p.name && p.shareProb !== undefined) return p; // already normalised
     const sentiment = p.sentiment ?? "neutral";
-    const archetype = p.persona ?? pickRandom(PLACEHOLDER_ARCHETYPES, i * 13 + 7);
-    const reactionType = pickReactionType(sentiment, archetype, i * 17 + 5);
+    const reactionPool = sentimentReactions[sentiment] ?? sentimentReactions.neutral;
+    const archetype = p.persona ?? "Social User";
     return {
-      name: p.name ?? `Agent-${String(i + 1).padStart(3, "0")}`,
-      age: p.age ?? (ARCHETYPE_AGES[archetype] ?? 30),
+      name: `Agent-${String(i + 1).padStart(3, "0")}`,
+      age: ARCHETYPE_AGES[archetype] ?? 30,
       archetype,
-      shareProb: Number(p.shareProb ?? p.share_probability ?? 0.4),
-      reaction: p.reaction ?? pickRandom(REACTION_TEXT[reactionType], i * 7 + 3),
-      reactionType,
+      shareProb: Number(p.share_probability ?? 0.4),
+      reaction: pickRandom(reactionPool, i * 7 + 3),
     };
-  };
-
-  // Ensure exactly 20 personas — slice if more, pad with placeholders if fewer
-  const TARGET_COUNT = 20;
-  let swarmPersonas = rawPersonas.slice(0, TARGET_COUNT).map(normalisePersona);
-  if (swarmPersonas.length < TARGET_COUNT) {
-    const overallSentimentScore = Number((mirofishData as { sentiment_score?: number }).sentiment_score ?? 0.65);
-    const padSentiment = overallSentimentScore >= 0.65 ? "positive" : overallSentimentScore >= 0.4 ? "neutral" : "negative";
-    while (swarmPersonas.length < TARGET_COUNT) {
-      const i = swarmPersonas.length;
-      const archetype = pickRandom(PLACEHOLDER_ARCHETYPES, i * 31 + 11);
-      const reactionType = pickReactionType(padSentiment, archetype, i * 23 + 9);
-      swarmPersonas.push({
-        name: `Agent-${String(i + 1).padStart(3, "0")}`,
-        age: ARCHETYPE_AGES[archetype] ?? 30,
-        archetype,
-        shareProb: 0.3 + (((i * 37 + 13) % 100) / 100) * 0.5,
-        reaction: pickRandom(REACTION_TEXT[reactionType], i * 7 + 3),
-        reactionType,
-      });
-    }
-  }
-
-  // Compute reaction breakdown
-  const reactionBreakdown: Record<ReactionType, number> = {
-    like: 0, comment: 0, intent_to_buy: 0, question: 0, anger: 0, share: 0, wow: 0, scroll_past: 0,
-  };
-  for (const p of swarmPersonas) {
-    const rt = (p.reactionType as ReactionType) ?? "scroll_past";
-    reactionBreakdown[rt] = (reactionBreakdown[rt] ?? 0) + 1;
-  }
-
-  const avgShareProb = swarmPersonas.reduce((s: number, p) => s + Number(p.shareProb ?? 0.4), 0) / Math.max(swarmPersonas.length, 1);
+  });
+  const avgShareProb = swarmPersonas.reduce((s: number, p) => s + Number((p as { shareProb: number }).shareProb ?? 0.4), 0) / Math.max(swarmPersonas.length, 1);
 
   // cortical_vertices from TRIBE — persist in output for future vertex-level visualization.
   const corticalVertices = (tribeData.cortical_vertices ?? null) as number[] | null;
@@ -1151,7 +886,6 @@ async function callModalServices(upload: UploadRecord, contentDescription?: stri
     corticalVertices,
     numVertices: Number(tribeData.num_vertices ?? (corticalVertices?.length ?? 0)),
     swarmPersonas,
-    reactionBreakdown,
     cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
     contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
     tribeRawOutput: tribeData,

@@ -33,7 +33,6 @@ async function buildVeo3Prompts(
   improvements: string[],
   brainRegions: Array<{ name: string; score: number; category: string }>,
   contentType: string,
-  originalContentContext?: string | null,
 ): Promise<Veo3Prompt[]> {
   const topRegions = [...brainRegions]
     .sort((a, b) => b.score - a.score)
@@ -43,18 +42,14 @@ async function buildVeo3Prompts(
 
   const improvementsList = improvements.slice(0, 3).join("; ");
 
-  const originalContextSection = originalContentContext
-    ? `\n--- ORIGINAL AD CONTENT ANALYSIS ---\n${originalContentContext}\n--- END ANALYSIS ---\n\nIMPORTANT: Each Veo 3 prompt must be an IMPROVED VERSION of this original ad. Use the visual identity, subject, format, hook style, brand elements, and CTA from the original analysis as the creative foundation, then apply the optimization suggestion to make it better.`
-    : "";
-
   if (!openai) {
     return buildDeterministicPrompts(suggestionDescription, improvements, contentType);
   }
 
   try {
     const result = await callJson<PromptBuilderOutput>(
-      `You are a Veo 3 video generation prompt engineer specializing in viral social media ad content.
-Your job is to create 3 distinct, high-quality Veo 3 video generation prompts that are IMPROVED VERSIONS of an original ad asset.
+      `You are a Veo 3 video generation prompt engineer specializing in viral social media content.
+Your job is to create 3 distinct, high-quality Veo 3 video generation prompts based on content optimization suggestions.
 
 Each prompt MUST follow this exact formula:
 [Camera/Shot type] + [Subject with visual details] + [Action/movement] + [Setting/Environment] + [Style/Lighting] + [Audio/SFX]
@@ -62,26 +57,24 @@ Each prompt MUST follow this exact formula:
 Requirements:
 - Each prompt must be 75-125 words
 - Prompts must be diverse (different angles, settings, styles)
-- Each should implement a different aspect of the optimization suggestion
-- Ground every prompt in the original ad's visual identity: same product/subject, brand style, platform format, and core message — but improved
-- If original content analysis is provided, reference its specific elements (hook type, CTA copy, subject appearance, production style) in each prompt
-- Make each variant distinct enough to test different creative hypotheses while all being recognizable as improved versions of the same original ad
+- Each should target a different content angle from the suggestion
+- Focus on generating content that will maximize virality based on the brain activation data
+- Make each variant distinct enough to test different hypotheses
 Return ONLY valid JSON.`,
       `Content optimization suggestion: "${suggestionDescription}"
 Improvements to implement: ${improvementsList}
 Top brain activation regions: ${topRegions}
 Content type: ${contentType}
-${originalContextSection}
 
-Generate 3 Veo 3 video prompt variants. Each variant should implement the suggestion differently while being grounded in the original ad's content and identity.
+Generate 3 Veo 3 video prompt variants. Each variant should implement the suggestion differently.
 
 Return JSON:
 {
   "variants": [
     {
-      "prompt": "<full 75-125 word Veo 3 prompt grounded in original ad identity>",
+      "prompt": "<full 75-125 word Veo 3 prompt>",
       "cameraShot": "<camera/shot description>",
-      "subject": "<subject with visual details matching original ad>",
+      "subject": "<subject with visual details>",
       "action": "<action/movement>",
       "setting": "<setting/environment>",
       "styleLighting": "<style/lighting>",
@@ -364,22 +357,10 @@ async function generateVeo3Video(
         return { videoUrl: null, error: "Veo 3 sample contains no video object" };
       }
 
-      // Files API URI — download the video buffer using the API key
+      // GCS URI (Vertex AI path) — we can't serve this directly
       if (video.uri && !video.videoBytes) {
-        console.log("[VideoGenerate] Veo 3 returned Files API URI, downloading video:", video.uri);
-        const downloadUrl = video.uri.includes("?") ? `${video.uri}&key=${apiKey}` : `${video.uri}?key=${apiKey}`;
-        const downloadResp = await fetch(downloadUrl, { signal: AbortSignal.timeout(120_000) });
-        if (!downloadResp.ok) {
-          const errText = await downloadResp.text();
-          console.error("[VideoGenerate] Failed to download video from Files API URI:", downloadResp.status, errText.slice(0, 200));
-          return { videoUrl: null, error: `Failed to download Veo 3 video from Files API: ${downloadResp.status}` };
-        }
-        const arrayBuffer = await downloadResp.arrayBuffer();
-        const videoBuffer = Buffer.from(arrayBuffer);
-        console.log(`[VideoGenerate] Downloaded video from URI (${(videoBuffer.length / 1024 / 1024).toFixed(1)} MB), uploading...`);
-        const videoUrl = await uploadVideoToStorage(variantId, videoBuffer);
-        console.log(`[VideoGenerate] Video uploaded and signed URL generated for variant ${variantId}`);
-        return { videoUrl, error: null };
+        console.warn("[VideoGenerate] Veo 3 returned GCS URI instead of bytes:", video.uri);
+        return { videoUrl: null, error: "Veo 3 returned a GCS URI (not accessible). Use the Google AI Studio model for base64 bytes." };
       }
 
       if (!video.videoBytes) {
@@ -447,14 +428,12 @@ videoGenerateRouter.get(
 
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
       const contentType = "video";
-      const visionAnalysis = (simResult?.visionAnalysis as string | null | undefined) ?? null;
 
       const prompts = await buildVeo3Prompts(
         suggestion.description,
         suggestion.improvements,
         brainRegions,
         contentType,
-        visionAnalysis,
       );
 
       res.json({
@@ -525,7 +504,6 @@ videoGenerateRouter.post(
       }
 
       const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
-      const visionAnalysis = (simResult?.visionAnalysis as string | null | undefined) ?? null;
 
       // Build or use user-provided prompts
       let prompts: Veo3Prompt[];
@@ -545,7 +523,6 @@ videoGenerateRouter.post(
           suggestion.improvements,
           brainRegions,
           "video",
-          visionAnalysis,
         );
       }
 
@@ -645,88 +622,6 @@ videoGenerateRouter.post(
         res.write(`data: ${JSON.stringify({ type: "error", error: "Internal server error" })}\n\n`);
         res.end();
       }
-    }
-  },
-);
-
-// ─── POST /api/simulations/:id/generated-variants/:variantId/refresh-url ──────
-
-videoGenerateRouter.post(
-  "/simulations/:id/generated-variants/:variantId/refresh-url",
-  async (req: Request, res: Response) => {
-    if (!req.isAuthenticated()) {
-      res.status(401).json({ error: "Login required" });
-      return;
-    }
-
-    const simId = String(req.params.id);
-    const variantId = String(req.params.variantId);
-
-    try {
-      const [variant] = await db
-        .select()
-        .from(generatedVariantsTable)
-        .where(and(
-          eq(generatedVariantsTable.id, variantId),
-          eq(generatedVariantsTable.simulationId, simId),
-          eq(generatedVariantsTable.userId, req.user!.id),
-        ));
-
-      if (!variant) {
-        res.status(404).json({ error: "Variant not found" });
-        return;
-      }
-
-      if (variant.status !== "ready") {
-        res.status(400).json({ error: "Variant is not ready" });
-        return;
-      }
-
-      const privateObjectDir = process.env.PRIVATE_OBJECT_DIR;
-      if (!privateObjectDir) {
-        res.status(500).json({ error: "Object storage not configured" });
-        return;
-      }
-
-      const trimmed = privateObjectDir.startsWith("/") ? privateObjectDir.slice(1) : privateObjectDir;
-      const parts = trimmed.split("/");
-      const bucketName = parts[0];
-      const dirPrefix = parts.slice(1).join("/");
-      const objectName = dirPrefix
-        ? `${dirPrefix}/generated-videos/${variantId}.mp4`
-        : `generated-videos/${variantId}.mp4`;
-
-      const REPLIT_SIDECAR_URL = "http://127.0.0.1:1106";
-      const sigResp = await fetch(`${REPLIT_SIDECAR_URL}/object-storage/signed-object-url`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          bucket_name: bucketName,
-          object_name: objectName,
-          method: "GET",
-          expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
-        }),
-        signal: AbortSignal.timeout(30_000),
-      });
-
-      if (!sigResp.ok) {
-        const errText = await sigResp.text();
-        console.error(`[VideoGenerate] Refresh URL failed ${sigResp.status}:`, errText.slice(0, 200));
-        res.status(500).json({ error: "Failed to refresh signed URL" });
-        return;
-      }
-
-      const { signed_url } = await sigResp.json() as { signed_url: string };
-
-      await db
-        .update(generatedVariantsTable)
-        .set({ videoUrl: signed_url })
-        .where(eq(generatedVariantsTable.id, variantId));
-
-      res.json({ videoUrl: signed_url });
-    } catch (err) {
-      console.error("[VideoGenerate] Refresh URL error:", err);
-      res.status(500).json({ error: "Failed to refresh signed URL" });
     }
   },
 );

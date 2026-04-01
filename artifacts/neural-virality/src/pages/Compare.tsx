@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, Link } from "wouter";
-import PageMeta from "@/components/PageMeta";
-import JsonLd from "@/components/JsonLd";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip, Legend,
 } from "recharts";
@@ -265,29 +263,8 @@ export default function Compare() {
     };
   })();
 
-  const compareTitle = data
-    ? `Comparing ${data.videos.length} Videos`
-    : "Video Comparison";
-  const compareDescription =
-    "Compare up to 3 content pieces side-by-side using NeuralViral's AI virality engine. View NeuralViral Scores, CTR predictions, share probabilities, and brain region encodings for each video.";
-
-  const compareWebPageSchema = {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    name: `${compareTitle} — NeuralViral`,
-    description: compareDescription,
-    url: `https://neuralviral.replit.app/compare/${id}`,
-  };
-
   return (
     <div className="flex-1 w-full max-w-5xl mx-auto px-4 py-8 sm:px-6">
-      <PageMeta
-        title={compareTitle}
-        description={compareDescription}
-        canonicalPath={`/compare/${id}`}
-        noindex
-      />
-      <JsonLd data={compareWebPageSchema} />
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-3">
           <Link href="/simulate">

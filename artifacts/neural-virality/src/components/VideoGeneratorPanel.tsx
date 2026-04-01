@@ -7,9 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { useQueryClient } from "@tanstack/react-query";
-import { VideoActionButtons } from "@/components/VideoActionButtons";
-import { buildCaption } from "@/lib/videoActions";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -59,55 +56,6 @@ interface StoredVariant {
   errorMessage?: string | null;
 }
 
-// ─── Lightbox ──────────────────────────────────────────────────────────────
-
-export function VideoLightbox({ url, label, onClose, mediaType = "video" }: { url: string; label: string; onClose: () => void; mediaType?: "video" | "image" }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  useEffect(() => {
-    if (mediaType === "video") videoRef.current?.play().catch(() => {});
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, mediaType]);
-
-  return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-sm p-4"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <div className="relative w-full max-w-4xl max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between mb-3">
-          <span className="text-white font-semibold text-sm">{label}</span>
-          <button
-            onClick={onClose}
-            className="text-white/70 hover:text-white transition-colors p-1 rounded-full hover:bg-white/10"
-            aria-label="Close"
-          >
-            <X className="w-6 h-6" />
-          </button>
-        </div>
-        {mediaType === "image" ? (
-          <img
-            src={url}
-            alt={label}
-            className="w-full max-h-[80vh] rounded-xl object-contain bg-black"
-          />
-        ) : (
-          <video
-            ref={videoRef}
-            src={url}
-            controls
-            autoPlay
-            playsInline
-            className="w-full max-h-[80vh] rounded-xl object-contain bg-black"
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
 function ScoreDelta({ delta }: { delta: number }) {
@@ -134,53 +82,43 @@ function ScoreDelta({ delta }: { delta: number }) {
 
 function VideoPlayer({ url, label }: { url: string; label: string }) {
   const [playing, setPlaying] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
-  const togglePlay = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const toggle = () => {
     if (!videoRef.current) return;
     if (playing) {
       videoRef.current.pause();
       setPlaying(false);
     } else {
-      setLightboxOpen(true);
+      videoRef.current.play();
+      setPlaying(true);
     }
   };
 
   return (
-    <>
-      {lightboxOpen && (
-        <VideoLightbox
-          url={url}
-          label={label}
-          onClose={() => { setLightboxOpen(false); setPlaying(false); }}
-        />
-      )}
-      <div
-        className="relative rounded-xl overflow-hidden bg-black/40 border border-white/10 aspect-video cursor-pointer group"
-        onClick={() => setLightboxOpen(true)}
-        title="Click to play fullscreen"
+    <div className="relative rounded-xl overflow-hidden bg-black/40 border border-white/10 aspect-video">
+      <video
+        ref={videoRef}
+        src={url}
+        className="w-full h-full object-cover"
+        onEnded={() => setPlaying(false)}
+        onPause={() => setPlaying(false)}
+        playsInline
+        preload="metadata"
+      />
+      <button
+        onClick={toggle}
+        className="absolute inset-0 flex items-center justify-center group"
+        aria-label={playing ? "Pause" : "Play"}
       >
-        <video
-          ref={videoRef}
-          src={url}
-          className="w-full h-full object-cover"
-          onEnded={() => setPlaying(false)}
-          onPause={() => setPlaying(false)}
-          playsInline
-          preload="metadata"
-        />
-        <div className="absolute inset-0 flex items-center justify-center">
-          <div className="w-12 h-12 rounded-full bg-black/60 flex items-center justify-center transition-opacity group-hover:bg-black/80">
-            <Play className="w-5 h-5 text-white ml-0.5" />
-          </div>
+        <div className={`w-12 h-12 rounded-full bg-black/60 flex items-center justify-center transition-opacity ${playing ? "opacity-0 group-hover:opacity-100" : "opacity-100"}`}>
+          {playing ? <Pause className="w-5 h-5 text-white" /> : <Play className="w-5 h-5 text-white ml-0.5" />}
         </div>
-        <div className="absolute bottom-2 left-2 right-2 flex items-center gap-2">
-          <Badge className="bg-black/70 text-white border-0 text-xs">{label}</Badge>
-        </div>
+      </button>
+      <div className="absolute bottom-2 left-2 right-2 flex items-center gap-2">
+        <Badge className="bg-black/70 text-white border-0 text-xs">{label}</Badge>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -209,11 +147,23 @@ export function VideoGeneratorPanel({
   const [isLoadingPrompts, setIsLoadingPrompts] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [showEditPrompts, setShowEditPrompts] = useState(false);
-  const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>([]);
-  const isGeneratingRef = useRef(false);
-  const refreshedVariantIdsRef = useRef<Set<string>>(new Set());
+  const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>(() => {
+    const byIndex = new Map<number, StoredVariant>();
+    existingVariants
+      .filter((v) => v.suggestionIndex === suggestionIndex)
+      .forEach((v) => byIndex.set(v.variantIndex, v));
+    return Array.from(byIndex.values()).map((v) => ({
+      id: v.id,
+      variantIndex: v.variantIndex,
+      status: (v.status as GeneratedVariant["status"]),
+      videoUrl: v.videoUrl ?? undefined,
+      predictedScore: v.predictedScore ?? undefined,
+      originalScore: v.originalScore ?? undefined,
+      scoreDelta: v.predictedScore != null && v.originalScore != null ? v.predictedScore - v.originalScore : undefined,
+      prompt: v.prompt,
+    }));
+  });
   const { toast } = useToast();
-  const queryClient = useQueryClient();
   const sseRef = useRef<EventSource | null>(null);
 
   const hasExistingReady = generatedVariants.some((v) => v.status === "ready");
@@ -353,113 +303,6 @@ export function VideoGeneratorPanel({
       setIsGenerating(false);
     }
   };
-
-  useEffect(() => {
-    if (isGeneratingRef.current) return;
-    const byIndex = new Map<number, StoredVariant>();
-    existingVariants
-      .filter((v) => v.suggestionIndex === suggestionIndex)
-      .forEach((v) => byIndex.set(v.variantIndex, v));
-
-    if (byIndex.size === 0) {
-      setGeneratedVariants([]);
-      return;
-    }
-
-    const mapped: GeneratedVariant[] = Array.from(byIndex.values()).map((v) => ({
-      id: v.id,
-      variantIndex: v.variantIndex,
-      status: (v.status as GeneratedVariant["status"]),
-      videoUrl: v.videoUrl ?? undefined,
-      predictedScore: v.predictedScore ?? undefined,
-      originalScore: v.originalScore ?? undefined,
-      scoreDelta: v.predictedScore != null && v.originalScore != null ? v.predictedScore - v.originalScore : undefined,
-      prompt: v.prompt,
-    }));
-    setGeneratedVariants(mapped);
-
-    const now = Date.now();
-    const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-    const readyNeedingRefresh = Array.from(byIndex.values()).filter((v) => {
-      if (v.status !== "ready" || !v.videoUrl) return false;
-      if (refreshedVariantIdsRef.current.has(v.id)) return false;
-      try {
-        const urlObj = new URL(v.videoUrl);
-
-        const googDate = urlObj.searchParams.get("X-Goog-Date");
-        const googExpires = urlObj.searchParams.get("X-Goog-Expires");
-        if (googDate && googExpires) {
-          const normalized = googDate.replace(
-            /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/,
-            "$1-$2-$3T$4:$5:$6Z",
-          );
-          const createdMs = new Date(normalized).getTime();
-          const durationMs = Number(googExpires) * 1000;
-          if (!isNaN(createdMs) && !isNaN(durationMs)) {
-            const expiresAt = createdMs + durationMs;
-            return expiresAt - now < ONE_DAY_MS;
-          }
-          return true;
-        }
-
-        const epochExpires = urlObj.searchParams.get("Expires");
-        if (epochExpires) {
-          const expiresMs = Number(epochExpires) * 1000;
-          if (!isNaN(expiresMs) && expiresMs > 1_000_000_000_000) {
-            return expiresMs - now < ONE_DAY_MS;
-          }
-        }
-
-        const seParam = urlObj.searchParams.get("se");
-        if (seParam) {
-          const expiresMs = new Date(seParam).getTime();
-          if (!isNaN(expiresMs)) {
-            return expiresMs - now < ONE_DAY_MS;
-          }
-        }
-
-        return false;
-      } catch {
-        return false;
-      }
-    });
-
-    if (readyNeedingRefresh.length > 0) {
-      Promise.all(
-        readyNeedingRefresh.map(async (v) => {
-          try {
-            const res = await fetch(
-              `${BASE}/api/simulations/${simulationId}/generated-variants/${v.id}/refresh-url`,
-              { method: "POST", credentials: "include" },
-            );
-            if (!res.ok) return null;
-            const data = await res.json() as { videoUrl: string };
-            return { id: v.id, variantIndex: v.variantIndex, videoUrl: data.videoUrl };
-          } catch {
-            return null;
-          }
-        }),
-      ).then((results) => {
-        const updates = results.filter((r): r is { variantIndex: number; videoUrl: string; id: string } => r !== null);
-        if (updates.length > 0) {
-          setGeneratedVariants((prev) =>
-            prev.map((v) => {
-              const update = updates.find((u) => u.variantIndex === v.variantIndex);
-              return update ? { ...v, videoUrl: update.videoUrl } : v;
-            }),
-          );
-          void queryClient.invalidateQueries({ queryKey: ["generated-variants", simulationId] });
-          updates.forEach((u) => {
-            refreshedVariantIdsRef.current.add(u.id);
-          });
-        }
-      }).catch(() => {});
-    }
-  }, [existingVariants, suggestionIndex, simulationId, queryClient]);
-
-  useEffect(() => {
-    isGeneratingRef.current = isGenerating;
-  }, [isGenerating]);
 
   useEffect(() => {
     return () => {
@@ -666,13 +509,6 @@ export function VideoGeneratorPanel({
                             </div>
                             {v.scoreDelta != null && <ScoreDelta delta={v.scoreDelta} />}
                           </div>
-
-                          {/* Download / Copy Caption / Share */}
-                          <VideoActionButtons
-                            videoUrl={v.videoUrl!}
-                            caption={buildCaption(suggestion.description, suggestion.improvements)}
-                            filename={`variant-${v.variantIndex + 1}.mp4`}
-                          />
 
                           {/* Post to Social button */}
                           <Button

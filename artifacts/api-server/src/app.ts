@@ -1,6 +1,5 @@
 import express, { type Express, type Request, type Response } from "express";
 import cors from "cors";
-import compression from "compression";
 import pinoHttp from "pino-http";
 import cookieParser from "cookie-parser";
 import router from "./routes";
@@ -58,9 +57,6 @@ app.use(cors({
   },
   credentials: true,
 }));
-
-// Gzip compression for all JSON API responses
-app.use(compression());
 
 // STRIPE WEBHOOK: Must be registered BEFORE express.json() to get raw body
 app.post(

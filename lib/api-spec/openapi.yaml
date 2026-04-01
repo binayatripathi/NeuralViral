@@ -514,10 +514,6 @@ components:
           type: string
         shareProb:
           type: number
-        reactionType:
-          type: string
-          nullable: true
-          description: "Typed reaction category: like | comment | intent_to_buy | question | anger | share | wow | scroll_past"
       required: [name, age, archetype, reaction, shareProb]
 
     ContentVariant:
@@ -579,12 +575,6 @@ components:
           type: string
           enum: [gpu, ai-integrations, demo]
           nullable: true
-        reactionBreakdown:
-          type: object
-          nullable: true
-          additionalProperties:
-            type: integer
-          description: "Count of each reaction type across all swarm personas"
         tribeRawOutput:
           type: object
           nullable: true

@@ -27,9 +27,6 @@
  */
 
 import { openai } from "./ai-client";
-import { validatePublicUrl } from "./urlValidator";
-import fs from "fs";
-import path from "path";
 
 export interface TribeOutput {
   brainRegions: Array<{ name: string; score: number; category: string }>;
@@ -192,97 +189,6 @@ function deterministicFallback(contentType: string): ViralityAnalysisResult {
   };
 }
 
-function extractMetadataFromHtml(html: string): string | null {
-  const extract = (pattern: RegExp): string | null => {
-    const m = html.match(pattern);
-    return m?.[1]?.trim() || null;
-  };
-
-  const title =
-    extract(/<meta\s+property=["']og:title["']\s+content=["']([^"']{1,300})["']/i) ||
-    extract(/<meta\s+content=["']([^"']{1,300})["']\s+property=["']og:title["']/i) ||
-    extract(/<title[^>]*>([^<]{1,300})<\/title>/i);
-
-  const ogDescription =
-    extract(/<meta\s+property=["']og:description["']\s+content=["']([^"']{1,500})["']/i) ||
-    extract(/<meta\s+content=["']([^"']{1,500})["']\s+property=["']og:description["']/i);
-
-  const metaDescription =
-    extract(/<meta\s+name=["']description["']\s+content=["']([^"']{1,500})["']/i) ||
-    extract(/<meta\s+content=["']([^"']{1,500})["']\s+name=["']description["']/i);
-
-  const siteName =
-    extract(/<meta\s+property=["']og:site_name["']\s+content=["']([^"']{1,200})["']/i) ||
-    extract(/<meta\s+content=["']([^"']{1,200})["']\s+property=["']og:site_name["']/i);
-
-  const parts: string[] = [];
-  if (siteName) parts.push(`Site: ${siteName}`);
-  if (title) parts.push(`Title: ${title}`);
-  if (ogDescription) parts.push(`Description: ${ogDescription}`);
-  else if (metaDescription) parts.push(`Description: ${metaDescription}`);
-
-  return parts.length > 0 ? parts.join("\n") : null;
-}
-
-const FETCH_HEADERS = {
-  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-  "Accept-Language": "en-US,en;q=0.5",
-};
-
-/**
- * Fetch a URL and extract meaningful metadata from the HTML for content analysis.
- * Guards against SSRF via redirect chains: each redirect target is re-validated.
- * Returns a text summary of the scraped metadata, or null on failure.
- */
-export async function fetchUrlMetadata(rawUrl: string): Promise<string | null> {
-  try {
-    await validatePublicUrl(rawUrl);
-  } catch {
-    return null;
-  }
-
-  try {
-    const resp = await fetch(rawUrl, {
-      headers: FETCH_HEADERS,
-      redirect: "manual",
-      signal: AbortSignal.timeout(8_000),
-    });
-
-    if (resp.status >= 300 && resp.status < 400) {
-      const rawLocation = resp.headers.get("location");
-      if (!rawLocation) return null;
-      // Resolve relative redirects against the original request URL before validation
-      let location: string;
-      try {
-        location = new URL(rawLocation, rawUrl).href;
-      } catch {
-        return null;
-      }
-      try {
-        await validatePublicUrl(location);
-      } catch {
-        return null;
-      }
-      const redirectResp = await fetch(location, {
-        headers: FETCH_HEADERS,
-        redirect: "manual",
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (!redirectResp.ok) return null;
-      const html = await redirectResp.text();
-      return extractMetadataFromHtml(html);
-    }
-
-    if (!resp.ok) return null;
-
-    const html = await resp.text();
-    return extractMetadataFromHtml(html);
-  } catch {
-    return null;
-  }
-}
-
 export async function callJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
   if (!openai) throw new Error("OpenAI client not configured");
   const response = await openai.chat.completions.create({
@@ -299,19 +205,8 @@ export async function callJson<T>(systemPrompt: string, userPrompt: string): Pro
   return JSON.parse(text) as T;
 }
 
-export async function runTribeStage(
-  contentType: string,
-  url: string | null | undefined,
-  contentDescription?: string | null,
-): Promise<TribeOutput> {
-  let contentDesc: string;
-  if (contentDescription) {
-    contentDesc = `Content metadata:\n${contentDescription}\n\nURL: ${url ?? "not provided"} (type: ${contentType})`;
-  } else if (url) {
-    contentDesc = `URL: ${url} (type: ${contentType})`;
-  } else {
-    contentDesc = `Content type: ${contentType}`;
-  }
+export async function runTribeStage(contentType: string, url: string | null | undefined): Promise<TribeOutput> {
+  const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
   return callJson<TribeOutput>(
     `You are an LLM approximating the output schema of TRIBE v2 (Meta FAIR brain encoding model).
 TRIBE v2 maps visual/video content to predicted fMRI brain region activation scores; you are providing
@@ -378,20 +273,12 @@ export async function runAutoResearchStage(
   tribeOutput: TribeOutput,
   miroFishOutput: MiroFishOutput,
   contentType: string,
-  contentDescription?: string | null,
 ): Promise<AutoResearchOutput> {
   const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
   const bottleneck = [...tribeOutput.brainRegions]
     .filter(r => r.category === "attention" || r.category === "reward")
     .sort((a, b) => a.score - b.score)[0];
   const lowestPersona = [...miroFishOutput.swarmPersonas].sort((a, b) => a.shareProb - b.shareProb)[0];
-  const contentContext = contentDescription
-    ? `\n--- ORIGINAL CONTENT ANALYSIS ---\n${contentDescription}\n--- END ANALYSIS ---\n`
-    : "";
-
-  const contentContextInstruction = contentDescription
-    ? `The original content analysis above is your primary creative brief. Every variant description and improvement must directly reference and rewrite specific elements identified in that analysis (e.g., specific hook type, CTA placement, visual structure, emotional approach, pacing).`
-    : `No original content was provided. Generate conceptually strong variants for the given content type.`;
 
   return callJson<AutoResearchOutput>(
     `You are an LLM approximating the output schema of karpathy/autoresearch (autonomous experiment loop).
@@ -399,45 +286,34 @@ AutoResearch runs a program-driven hypothesis→score→select loop on GPU; you 
 estimate of content variant rankings using prior stage pipeline metrics as the objective function
 when the real Modal GPU service is unavailable. Return ONLY valid JSON.`,
     `Pipeline outputs — generate 3 ranked content optimization variants:
-${contentContext}
+
 TRIBE bottleneck: ${bottleneck?.name ?? "Prefrontal Cortex"} (score: ${bottleneck?.score ?? 50}/100)
 MiroFish avg share prob: ${avgShareProb.toFixed(2)} | velocity: ${miroFishOutput.swarmShareVelocity.toFixed(2)}x
 Lowest-converting persona: ${lowestPersona?.archetype ?? "Skeptic Analyst"} (shareProb: ${lowestPersona?.shareProb?.toFixed(2) ?? "0.40"})
 Sentiment: ${miroFishOutput.sentimentScore.toFixed(2)} | Content type: ${contentType}
 
-${contentContextInstruction}
-
-CRITICAL INSTRUCTIONS FOR VARIANT DESCRIPTIONS:
-- Each "description" must be a CONCRETE REWRITTEN VERSION of the original content concept — not a strategy label or abstract direction.
-- Describe what the improved ad would actually SHOW, SAY, and FEEL: what appears on screen, what is heard/read, how it opens, how it closes, what the CTA is, and what emotional experience it creates.
-- Reference specific elements from the original analysis by name (e.g., "Replace the slow product pan hook with a direct-to-camera line: 'This fixed my skin in 7 days'", not "Improve the hook").
-- Each variant should target a different bottleneck (attention hook, emotional resonance, or CTA conversion).
-
-CRITICAL INSTRUCTIONS FOR IMPROVEMENTS:
-- Each improvement bullet must be specific to an identified element from the original content.
-- Format: "[Action verb] the [specific element from analysis] [from X] to [specific Y]" (e.g., "Replace the static logo reveal at 0:02 with a kinetic text hook showing the product name mid-action", not "Add a hook").
-- Do NOT use generic labels like "incorporate emotional storytelling" or "improve CTA placement" without specifying exactly what changes and how.
+Each variant should target a specific bottleneck. Make improvements concrete and actionable.
 
 Return JSON:
 {
   "contentVariants": [
     {
       "rank": 1,
-      "description": "<concrete rewritten ad concept — what it shows, says, feels; reference specific original elements>",
+      "description": "<specific high-impact intervention>",
       "score": <65-97>,
-      "improvements": ["<specific element change 1 referencing original>", "<specific element change 2>", "<specific element change 3>"]
+      "improvements": ["<concrete tactic 1>", "<concrete tactic 2>", "<concrete tactic 3>"]
     },
     {
       "rank": 2,
-      "description": "<concrete rewritten ad concept targeting a different bottleneck>",
+      "description": "<specific mid-impact intervention>",
       "score": <60-90>,
-      "improvements": ["<specific element change 1>", "<specific element change 2>", "<specific element change 3>"]
+      "improvements": ["<concrete tactic 1>", "<concrete tactic 2>", "<concrete tactic 3>"]
     },
     {
       "rank": 3,
-      "description": "<concrete rewritten ad concept with complementary approach>",
+      "description": "<specific complementary intervention>",
       "score": <55-85>,
-      "improvements": ["<specific element change 1>", "<specific element change 2>", "<specific element change 3>"]
+      "improvements": ["<concrete tactic 1>", "<concrete tactic 2>", "<concrete tactic 3>"]
     }
   ],
   "optimizedViralityScore": <55-96>,
@@ -451,16 +327,8 @@ export async function runContentSummaryStage(
   url: string | null | undefined,
   tribeOutput: TribeOutput,
   miroFishOutput: MiroFishOutput,
-  contentDescription?: string | null,
 ): Promise<ContentSummary> {
-  let contentDesc: string;
-  if (contentDescription) {
-    contentDesc = `Content metadata:\n${contentDescription}\n\nURL: ${url ?? "not provided"} (type: ${contentType})`;
-  } else if (url) {
-    contentDesc = `URL: ${url} (type: ${contentType})`;
-  } else {
-    contentDesc = `Content type: ${contentType}`;
-  }
+  const contentDesc = url ? `URL: ${url} (type: ${contentType})` : `Content type: ${contentType}`;
   const dominantNetwork = tribeOutput.dominantNetwork;
   const sentiment = miroFishOutput.sentimentScore > 0.65 ? "positive" : miroFishOutput.sentimentScore > 0.4 ? "neutral" : "negative";
 
@@ -515,15 +383,11 @@ export async function generateAIViralityAnalysis(
   }
 
   try {
-    const contentDescription = url ? await fetchUrlMetadata(url).catch(() => null) : null;
-    if (contentDescription) {
-      console.log(`[AI-Virality] Fetched URL metadata for ${url}:`, contentDescription.slice(0, 200));
-    }
-    const tribeOutput = await runTribeStage(contentType, url, contentDescription);
+    const tribeOutput = await runTribeStage(contentType, url);
     const miroFishOutput = await runMiroFishStage(tribeOutput, contentType);
     const [autoResearchOutput, contentSummary] = await Promise.all([
-      runAutoResearchStage(tribeOutput, miroFishOutput, contentType, contentDescription),
-      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput, contentDescription).catch(() => deterministicContentSummaryFallback(contentType)),
+      runAutoResearchStage(tribeOutput, miroFishOutput, contentType),
+      runContentSummaryStage(contentType, url, tribeOutput, miroFishOutput).catch(() => deterministicContentSummaryFallback(contentType)),
     ]);
 
     const avgShareProb = miroFishOutput.swarmPersonas.reduce((s, p) => s + p.shareProb, 0) / miroFishOutput.swarmPersonas.length;
@@ -560,186 +424,4 @@ export async function generateAIViralityAnalysis(
       contentVariants: addScoreDeltasToVariants(fallback.contentVariants, fallback.neuralViralityScore),
     };
   }
-}
-
-// ─── Vision Analysis ─────────────────────────────────────────────────────────
-
-/**
- * Derive MIME type from enum content type + file extension.
- */
-function mimeTypeFromEnum(contentTypeEnum: string, filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  const extMap: Record<string, string> = {
-    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
-    ".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo",
-    ".webm": "video/webm", ".mkv": "video/x-matroska",
-  };
-  if (extMap[ext]) return extMap[ext];
-  if (contentTypeEnum === "video") return "video/mp4";
-  if (contentTypeEnum === "image") return "image/jpeg";
-  return "application/octet-stream";
-}
-
-export async function analyzeContentWithVision(
-  filePath: string,
-  contentTypeEnum: string,
-): Promise<string | null> {
-  if (!openai) return null;
-  if (!fs.existsSync(filePath)) return null;
-
-  // contentTypeEnum is the stored enum value: "image" | "video" | "audio" | "url"
-  const isVideo = contentTypeEnum === "video";
-  const isImage = contentTypeEnum === "image";
-
-  if (!isVideo && !isImage) return null;
-
-  const VISION_PROMPT = `You are an expert advertising creative analyst. Analyze this ad content and produce a rich, structured creative brief that captures every detail needed to understand and improve this ad. Cover ALL of the following:
-
-1. HOOK TYPE & OPENING STRATEGY: Describe exactly how the ad opens (first 1-3 seconds). Is it a talking head, text-on-screen, product reveal, problem/solution setup, shock/curiosity, testimonial, demo, or other? What is the opening line or visual beat?
-
-2. SUBJECT & PRODUCT IDENTIFICATION: What product, service, or brand is being advertised? Describe the hero subject — person, object, or concept — in detail (appearance, role, how they/it is featured).
-
-3. BRAND & LOGO ELEMENTS: Where and when do brand colors, logos, watermarks, or brand names appear? Describe their placement, size, and timing.
-
-4. CTA (CALL TO ACTION): What is the exact CTA text or verbal instruction? Where does it appear (overlay, end card, verbal)? What position on screen and at what point in the content?
-
-5. VISUAL HIERARCHY & COMPOSITION: Describe the layout. What element draws the eye first? How is text layered over video/image? What is foregrounded vs. backgrounded?
-
-6. EMOTIONAL TRIGGERS: What emotions does this content attempt to evoke? List specific techniques: humor, fear, FOMO, aspiration, social proof, urgency, empathy, excitement, etc. How are they executed visually or verbally?
-
-7. PLATFORM FORMAT SIGNALS: What platform is this optimized for (TikTok vertical, Instagram Reel, YouTube pre-roll, Facebook feed, etc.)? What is the aspect ratio? Are there platform-specific UI elements (captions, subtitles, native text styles)?
-
-8. PRODUCTION QUALITY & STYLE: Is this UGC (user-generated content), polished studio production, screen recording, animation, or hybrid? Describe lighting, camera stability, editing pace, and any motion graphics.
-
-9. PACING & STRUCTURE: Describe the pacing. How many cuts or scene changes? Is there a clear narrative arc (problem → solution → CTA)? What is the approximate rhythm (fast-cut, slow-burn, single-take)?
-
-10. SPECIFIC IMPROVEMENT OPPORTUNITIES: Based on what you see, identify 2-3 specific, concrete weaknesses in the current execution (e.g., "the CTA appears only at the end with no urgency language", "the hook is a slow product pan with no verbal engagement").
-
-Be extremely specific. Reference exact visual elements, text copy, timing, and composition details. This analysis is the creative brief for rewriting and improving the ad.`;
-
-  try {
-    if (isImage) {
-      const imageBuffer = fs.readFileSync(filePath);
-      const base64 = imageBuffer.toString("base64");
-      const mimeType = mimeTypeFromEnum(contentTypeEnum, filePath);
-
-      const response = await openai.chat.completions.create({
-        model: "gpt-4o",
-        max_tokens: 1800,
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: VISION_PROMPT },
-              {
-                type: "image_url",
-                image_url: { url: `data:${mimeType};base64,${base64}`, detail: "high" },
-              },
-            ],
-          },
-        ],
-      });
-
-      return response.choices[0]?.message?.content?.trim() ?? null;
-    }
-
-    if (isVideo) {
-      // Try to extract frames using ffmpeg — 5 evenly-spaced frames based on video duration
-      let frames: string[] = [];
-
-      try {
-        const { spawnSync } = await import("child_process");
-        const tmpDir = `/tmp/nv_frames_${Date.now()}`;
-        fs.mkdirSync(tmpDir, { recursive: true });
-
-        // Get video duration using execFile-style spawnSync (no shell interpolation)
-        let duration = 0;
-        try {
-          const probeResult = spawnSync("ffprobe", [
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            filePath,
-          ], { timeout: 10000, encoding: "utf8" });
-          duration = parseFloat(probeResult.stdout?.trim() ?? "") || 0;
-        } catch { /* ignore, fallback */ }
-
-        if (duration > 0) {
-          // Extract 5 evenly-spaced frames using timestamp-based seeking (arg-array, no shell)
-          const frameCount = 5;
-          const interval = duration / (frameCount + 1);
-          for (let i = 1; i <= frameCount; i++) {
-            const ts = (interval * i).toFixed(2);
-            const outFile = path.join(tmpDir, `frame_${String(i).padStart(2, "0")}.jpg`);
-            try {
-              spawnSync("ffmpeg", [
-                "-ss", ts,
-                "-i", filePath,
-                "-frames:v", "1",
-                "-q:v", "2",
-                outFile,
-                "-y",
-              ], { timeout: 15000 });
-            } catch { /* skip this frame */ }
-          }
-        } else {
-          // Fallback: extract first 5 frames if duration unknown
-          const outPattern = path.join(tmpDir, "frame_%02d.jpg");
-          spawnSync("ffmpeg", [
-            "-i", filePath,
-            "-frames:v", "5",
-            "-q:v", "2",
-            outPattern,
-            "-y",
-          ], { timeout: 30000 });
-        }
-
-        const frameFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith(".jpg")).sort();
-        frames = frameFiles.map((f) => {
-          const buf = fs.readFileSync(path.join(tmpDir, f));
-          return buf.toString("base64");
-        });
-
-        // Cleanup (arg-array, no shell)
-        try { spawnSync("rm", ["-rf", tmpDir]); } catch { /* ignore */ }
-      } catch (ffmpegErr) {
-        console.warn("[NeuralViral] ffmpeg frame extraction failed:", ffmpegErr instanceof Error ? ffmpegErr.message : String(ffmpegErr));
-      }
-
-      if (frames.length === 0) {
-        // No frames extracted — return a minimal analysis without vision
-        return null;
-      }
-
-      // Build message with multiple frames
-      const imageContents = frames.slice(0, 5).map((b64) => ({
-        type: "image_url" as const,
-        image_url: { url: `data:image/jpeg;base64,${b64}`, detail: "low" as const },
-      }));
-
-      const response = await openai.chat.completions.create({
-        model: "gpt-4o",
-        max_tokens: 1800,
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `${VISION_PROMPT}\n\nThese are ${frames.length} key frames sampled from the video. Analyze the video as a whole based on these frames, inferring pacing and temporal structure from the sequence of frames.`,
-              },
-              ...imageContents,
-            ],
-          },
-        ],
-      });
-
-      return response.choices[0]?.message?.content?.trim() ?? null;
-    }
-  } catch (err) {
-    console.warn("[NeuralViral] Vision analysis GPT-4o call failed:", err instanceof Error ? err.message : String(err));
-  }
-
-  return null;
 }

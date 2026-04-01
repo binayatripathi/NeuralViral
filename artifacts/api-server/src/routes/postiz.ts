@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from "express";
+import Postiz from "@postiz/node";
 import {
   db,
   postizConnectionsTable,
@@ -10,37 +11,10 @@ import { eq, and, or } from "drizzle-orm";
 
 export const postizRouter = Router();
 
-// ─── Postiz REST API helpers ──────────────────────────────────────────────────
+// ─── Postiz SDK factory ───────────────────────────────────────────────────────
 
-const POSTIZ_BASE_URL = "https://api.postiz.com/public/v1";
-
-async function postizFetch(apiKey: string, path: string, options: RequestInit = {}): Promise<unknown> {
-  const response = await fetch(`${POSTIZ_BASE_URL}${path}`, {
-    ...options,
-    headers: {
-      "Authorization": apiKey,
-      "Content-Type": "application/json",
-      ...(options.headers ?? {}),
-    },
-  });
-
-  const text = await response.text();
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    body = text;
-  }
-
-  if (!response.ok) {
-    console.error(`[Postiz] ${options.method ?? "GET"} ${path} → ${response.status}`, JSON.stringify(body));
-    const msg = body && typeof body === "object" && "message" in (body as object)
-      ? (body as { message: string }).message
-      : `Postiz API error ${response.status}: ${typeof body === "string" ? body : JSON.stringify(body)}`;
-    throw new Error(String(msg));
-  }
-
-  return body;
+function makeClient(apiKey: string): Postiz {
+  return new Postiz(apiKey);
 }
 
 interface PostizChannel {
@@ -92,12 +66,13 @@ postizRouter.post("/postiz/connection", async (req: Request, res: Response) => {
   }
 
   try {
-    const rawChannels = await postizFetch(apiKey.trim(), "/integrations");
+    const client = makeClient(apiKey.trim());
+    const rawChannels = await client.integrations() as { id?: string; name?: string; type?: string; picture?: string }[] | { integrations?: { id?: string; name?: string; type?: string; picture?: string }[] } | unknown;
 
     // Normalize channel list from whatever structure Postiz returns
     let channels: PostizChannel[] = [];
     if (Array.isArray(rawChannels)) {
-      channels = (rawChannels as { id?: string; name?: string; type?: string; picture?: string }[]).map((c) => ({
+      channels = rawChannels.map((c) => ({
         id: c.id ?? "",
         name: c.name ?? "Unknown",
         type: c.type ?? "unknown",
@@ -213,22 +188,10 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
       return;
     }
 
-    // Use Postiz REST API to create the post
+    // Use Postiz SDK to create the post
+    const client = makeClient(conn.apiKey);
     const postDate = scheduledAt ? new Date(scheduledAt).toISOString() : new Date().toISOString();
-    const postType = scheduledAt ? "schedule" : "now";
-
-    // Build a lookup map from channel ID → type using stored channel metadata
-    const storedChannels = (conn.channelsJson as PostizChannel[] | null) ?? [];
-    const channelTypeMap = new Map<string, string>(
-      storedChannels.map((ch) => [ch.id, ch.type]),
-    );
-
-    // Validate all requested channels have a known type
-    const missingType = channelIds.find((id) => !channelTypeMap.has(id));
-    if (missingType) {
-      res.status(400).json({ error: `Channel ${missingType} not found in stored channel metadata. Please reconnect your Postiz account in Settings.` });
-      return;
-    }
+    const postType = scheduledAt ? "schedule" as const : "now" as const;
 
     const postPayload = {
       type: postType,
@@ -239,14 +202,11 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
         integration: { id: channelId },
         value: [{ content, id: crypto.randomUUID(), image: [] }],
         group: crypto.randomUUID(),
-        settings: { __type: channelTypeMap.get(channelId) as string },
+        settings: { __type: "facebook" as const } as { __type: "facebook" },
       })),
     };
 
-    const postResult = await postizFetch(conn.apiKey, "/posts", {
-      method: "POST",
-      body: JSON.stringify(postPayload),
-    });
+    const postResult = await client.post(postPayload) as { id?: string; posts?: Array<{ id?: string }> } | unknown;
 
     // Extract post ID from result
     let postizPostId: string | null = null;
@@ -333,8 +293,9 @@ postizRouter.post("/publish/:variantId/sync", async (req: Request, res: Response
       return;
     }
 
-    // Use Postiz REST API to retrieve post analytics
-    const analytics = await fetchAnalyticsFromPostiz(conn.apiKey, variant.postizPostId);
+    // Use Postiz SDK to retrieve post analytics
+    const client = makeClient(conn.apiKey);
+    const analytics = await fetchAnalyticsFromPostiz(client, variant.postizPostId);
 
     if (!analytics) {
       res.json({ synced: false, message: "Analytics not yet available — post may still be processing" });
@@ -420,22 +381,22 @@ interface PostAnalytics {
   engagementRate?: number;
 }
 
-async function fetchAnalyticsFromPostiz(apiKey: string, postId: string): Promise<PostAnalytics | null> {
+async function fetchAnalyticsFromPostiz(client: Postiz, postId: string): Promise<PostAnalytics | null> {
   try {
-    // Fetch posts from Postiz REST API with a date range covering the last 30 days
+    // Use postList to find the post and extract its analytics
+    // Postiz SDK provides postList which lists posts in a date range
     const now = new Date();
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    const params = new URLSearchParams({
+    const posts = await client.postList({
       startDate: thirtyDaysAgo.toISOString(),
       endDate: now.toISOString(),
       customer: postId,
-    });
-    const posts = await postizFetch(apiKey, `/posts?${params.toString()}`);
+    }) as Array<{ id?: string; analytics?: { impressions?: number; shares?: number; clicks?: number; reach?: number; engagementRate?: number } }> | { posts?: unknown[] } | unknown;
 
     let analytics: PostAnalytics | null = null;
 
     if (Array.isArray(posts)) {
-      const found = (posts as Array<{ id?: string; analytics?: { impressions?: number; shares?: number; clicks?: number; reach?: number; engagementRate?: number } }>).find((p) => p.id === postId);
+      const found = posts.find((p) => p.id === postId);
       if (found?.analytics) {
         analytics = {
           impressions: found.analytics.impressions,
@@ -583,12 +544,13 @@ export async function pollPublishedPosts(): Promise<void> {
 
       if (!conn) continue;
 
+      const client = makeClient(conn.apiKey);
       const userVariants = variants.filter((v) => v.userId === userId && v.postizPostId);
 
       for (const variant of userVariants) {
         if (!variant.postizPostId) continue;
 
-        const analytics = await fetchAnalyticsFromPostiz(conn.apiKey, variant.postizPostId);
+        const analytics = await fetchAnalyticsFromPostiz(client, variant.postizPostId);
 
         if (analytics && (analytics.impressions != null || analytics.shares != null || analytics.reach != null)) {
           await db

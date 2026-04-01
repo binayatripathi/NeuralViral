@@ -1,19 +1,15 @@
-import React, { lazy, Suspense, useState, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 import { useParams, Link } from "wouter";
-import PageMeta from "@/components/PageMeta";
-import JsonLd from "@/components/JsonLd";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
-const Brain3D = lazy(() => import("@/components/Brain3D").then((m) => ({ default: m.Brain3D })));
+import { CorticalSurface } from "@/components/CorticalSurface";
 import {
   ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
   Award, ChevronDown, ChevronUp, FileText, Tv2, Mic, Hash, Clock, MonitorPlay, CheckCircle2, XCircle, Info,
 } from "lucide-react";
-import { VideoActionButtons } from "@/components/VideoActionButtons";
-import { buildCaption } from "@/lib/videoActions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -27,11 +23,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { VideoGeneratorPanel, VideoLightbox } from "@/components/VideoGeneratorPanel";
-import { AgentSwarmGrid } from "@/components/AgentSwarmGrid";
-import { SwarmSummaryPanel, extractAgentInsights } from "@/components/SwarmSummaryPanel";
-import { ReactionBreakdownPanel, AudienceReactionsInline } from "@/components/ReactionBreakdownPanel";
-import type { ReactionType } from "@/components/ReactionBreakdownPanel";
+import { VideoGeneratorPanel } from "@/components/VideoGeneratorPanel";
 
 const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   visual: "#818cf8",
@@ -209,8 +201,6 @@ function PublisherPanel({
   onClose: () => void;
   onPublished: () => void;
 }) {
-  const DEFAULT_CHANNEL_ID = "cmlw3o84j00wyny0yce3orab7";
-
   const [content, setContent] = useState(
     `${variant.description}\n\n${variant.improvements.slice(0, 2).join(" | ")}`,
   );
@@ -223,15 +213,6 @@ function PublisherPanel({
     queryKey: ["postiz-connection"],
     queryFn: fetchPostizConnection,
   });
-
-  useEffect(() => {
-    if (postizConn?.channels?.length && selectedChannels.length === 0) {
-      const hasDefault = postizConn.channels.some((ch) => ch.id === DEFAULT_CHANNEL_ID);
-      if (hasDefault) {
-        setSelectedChannels([DEFAULT_CHANNEL_ID]);
-      }
-    }
-  }, [postizConn]);
 
   const publishMutation = useMutation({
     mutationFn: publishVariant,
@@ -271,20 +252,12 @@ function PublisherPanel({
         </div>
 
         <div className="p-6 space-y-5">
-          {/* Video attachment indicator + actions */}
+          {/* Video attachment indicator */}
           {variant.videoUrl && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 p-3 bg-purple-500/10 border border-purple-500/20 rounded-lg">
-                <span className="text-purple-400 text-sm">🎬</span>
-                <span className="text-sm text-purple-300 font-medium">Veo 3 generated video attached</span>
-                <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 text-xs ml-auto">Video</Badge>
-              </div>
-              <VideoActionButtons
-                videoUrl={variant.videoUrl}
-                caption={buildCaption(variant.description, variant.improvements)}
-                filename="veo3-video.mp4"
-                size="sm"
-              />
+            <div className="flex items-center gap-2 p-3 bg-purple-500/10 border border-purple-500/20 rounded-lg">
+              <span className="text-purple-400 text-sm">🎬</span>
+              <span className="text-sm text-purple-300 font-medium">Veo 3 generated video attached</span>
+              <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30 text-xs ml-auto">Video</Badge>
             </div>
           )}
 
@@ -646,10 +619,8 @@ export default function Result() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
-  const [visibleFishCount, setVisibleFishCount] = useState(0);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
   const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string } } | null>(null);
-  const [uploadLightboxOpen, setUploadLightboxOpen] = useState(false);
   const autoResearchMutation = useRunAutoResearchIteration();
 
   const { data: generatedVariantsData } = useQuery({
@@ -682,36 +653,6 @@ export default function Result() {
     queryFn: () => fetchPublishedVariants(params.id ?? ""),
     enabled: !!params.id && isAuthenticated,
   });
-
-  // Progressive fish reveal:
-  // Phase 1: while page data is loading, run a synthetic 0→20 fish timer over ~6s to animate the tank
-  // Phase 2: when data arrives, do a final progressive reveal with real fish data
-  useEffect(() => {
-    if (isLoading) {
-      // Synthetic reveal during simulation (0→20 fish over ~6 seconds while backend is running)
-      setVisibleFishCount(0);
-      let count = 0;
-      const iv = setInterval(() => {
-        count++;
-        setVisibleFishCount(count);
-        if (count >= 20) clearInterval(iv);
-      }, 300);
-      return () => clearInterval(iv);
-    }
-    if (data?.result?.swarmPersonas?.length) {
-      // Real data arrived — reset and reveal real fish
-      const total = Math.min(data.result.swarmPersonas.length, 20);
-      setVisibleFishCount(0);
-      let count = 0;
-      const iv = setInterval(() => {
-        count++;
-        setVisibleFishCount(count);
-        if (count >= total) clearInterval(iv);
-      }, 150);
-      return () => clearInterval(iv);
-    }
-    return undefined;
-  }, [isLoading, data?.result?.swarmPersonas?.length]);
 
   const handleAutoResearchIterate = async () => {
     if (!params.id) return;
@@ -751,42 +692,10 @@ export default function Result() {
     window.print();
   };
 
-  // Synthetic placeholder personas shown while simulation is loading
-  const PLACEHOLDER_PERSONAS = Array.from({ length: 20 }, (_, i) => ({
-    name: `Agent-${String(i + 1).padStart(3, "0")}`,
-    age: 25 + (i % 30),
-    archetype: ["Tech Early Adopter","Gen-Z Creator","Urban Professional","Skeptical Parent","Gaming Streamer","Fashion Blogger","Deal Hunter","College Student","Fitness Enthusiast","Eco-Conscious Millennial","Small Business Owner","Political Activist","Health Professional","Rural Traditionalist","Food and Culture Writer","Crypto Native","Sports Fan","DIY Maker","Baby Boomer Executive","Suburban Parent"][i],
-    shareProb: 0.25 + (((i * 37 + 13) % 100) / 100) * 0.55,
-    reaction: "Analyzing…",
-    reactionType: (["like","comment","intent_to_buy","question","anger","share","wow","scroll_past"] as ReactionType[])[i % 8],
-  }));
-
   if (isLoading) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
-        <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
-          <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
-            <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
-          </Link>
-        </div>
-        <Card className="border-white/10 bg-white/5">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Users className="w-5 h-5 text-accent" />
-              MiroFish Swarm
-            </CardTitle>
-            <CardDescription>
-              20 AI personas — see how each reacted
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <AgentSwarmGrid
-              personas={PLACEHOLDER_PERSONAS}
-              visibleCount={visibleFishCount}
-              isLoading={true}
-            />
-          </CardContent>
-        </Card>
+      <div className="flex-1 flex items-center justify-center min-h-[50vh]">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
       </div>
     );
   }
@@ -804,19 +713,6 @@ export default function Result() {
   const res = data.result;
   const isHighViral = res.neuralViralityScore >= 80;
   const calibration = res.calibration as { dataPointCount: number; scoreOffset: number } | undefined;
-
-  // Media preview helpers (avoid complex boolean logic inside JSX which confuses parser)
-  const dataAny = data as Record<string, unknown>;
-  const uploadIdStr = typeof dataAny.uploadId === "string" ? dataAny.uploadId : null;
-  const mediaType = typeof dataAny.mediaType === "string" ? dataAny.mediaType : null;
-  const isFileUpload = !!(uploadIdStr && (mediaType === "video" || mediaType === "image"));
-  const isUrlVideo = !uploadIdStr && !!(data.url) && data.contentType === "video";
-  const canShowMediaPreview = isFileUpload || isUrlVideo;
-  const mediaPreviewUrl = isFileUpload
-    ? `${BASE}/api/uploads/${uploadIdStr}/file`
-    : (data.url ?? "");
-  const mediaPreviewLabel = (data.filename as string | null) ?? data.url ?? "Original content";
-  const mediaPreviewType = mediaType === "image" ? "image" : "video" as const;
 
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
@@ -838,30 +734,8 @@ export default function Result() {
     category: r.category,
   }));
 
-  const resultTitle = data?.filename ?? data?.url ?? "Simulation";
-  const resultScore = data?.result?.neuralViralityScore;
-  const dynamicTitle = resultScore
-    ? `Viral Score ${Math.round(resultScore as number)} for ${resultTitle}`
-    : `Results for ${resultTitle}`;
-  const dynamicDescription = `View the NeuralViral AI virality analysis for "${resultTitle}". See brain region encodings, MiroFish swarm reactions, AutoResearch suggestions, and a full NeuralViral Score breakdown.`;
-
-  const resultWebPageSchema = {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    name: `${dynamicTitle} — NeuralViral`,
-    description: dynamicDescription,
-    url: `https://neuralviral.replit.app/results/${params.id}`,
-  };
-
   return (
     <>
-      <PageMeta
-        title={dynamicTitle}
-        description={dynamicDescription}
-        canonicalPath={`/results/${params.id}`}
-        noindex
-      />
-      <JsonLd data={resultWebPageSchema} />
       {publisherPanel && (
         <PublisherPanel
           variant={publisherPanel.variant}
@@ -917,43 +791,7 @@ export default function Result() {
           </div>
         </div>
 
-        {/* Lightbox for original uploaded or URL content */}
-        {uploadLightboxOpen && canShowMediaPreview && (
-          <VideoLightbox
-            url={mediaPreviewUrl}
-            label={mediaPreviewLabel}
-            onClose={() => setUploadLightboxOpen(false)}
-            mediaType={mediaPreviewType}
-          />
-        )}
-
         <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
-
-          {/* Uploaded/URL content preview — clickable button to open lightbox */}
-          {canShowMediaPreview && (
-            <motion.div variants={itemVariants}>
-              <button
-                type="button"
-                onClick={() => setUploadLightboxOpen(true)}
-                className="w-full text-left group relative overflow-hidden rounded-xl border border-white/10 bg-white/5 hover:bg-white/8 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-3 px-4 py-3">
-                  <div className="w-8 h-8 rounded-full bg-sky-500/20 flex items-center justify-center shrink-0">
-                    {mediaPreviewType === "video" ? (
-                      <svg className="w-4 h-4 text-sky-400" fill="currentColor" viewBox="0 0 20 20"><path d="M2 6a2 2 0 012-2h6a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6zM14.553 7.106A1 1 0 0014 8v4a1 1 0 00.553.894l2 1A1 1 0 0018 13V7a1 1 0 00-1.447-.894l-2 1z" /></svg>
-                    ) : (
-                      <svg className="w-4 h-4 text-sky-400" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clipRule="evenodd" /></svg>
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-white truncate">{mediaPreviewLabel}</p>
-                    <p className="text-xs text-muted-foreground">Click to view original {mediaPreviewType}</p>
-                  </div>
-                  <svg className="w-4 h-4 text-muted-foreground group-hover:text-sky-400 transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                </div>
-              </button>
-            </motion.div>
-          )}
 
           {/* Content Summary Block */}
           {res.contentSummary && (
@@ -1019,37 +857,6 @@ export default function Result() {
                       </div>
                     </div>
                   </div>
-
-                  {/* User description (always shown when provided) */}
-                  {(res as Record<string, unknown>).userDescription && (
-                    <div className="mt-4 pt-4 border-t border-white/10">
-                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Your Description</p>
-                      <p className="text-sm text-muted-foreground leading-relaxed">
-                        {String((res as Record<string, unknown>).userDescription)}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Vision Analysis — GPT-4o (shown when available) */}
-                  {(res as Record<string, unknown>).visionAnalysis && (
-                    <div className="mt-4 pt-4 border-t border-white/10">
-                      <p className="text-xs font-semibold text-sky-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 inline-block" />
-                        Vision Analysis — GPT-4o
-                      </p>
-                      <p className="text-sm text-muted-foreground leading-relaxed whitespace-pre-wrap">
-                        {String((res as Record<string, unknown>).visionAnalysis)}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Audience Reactions inline */}
-                  {res.reactionBreakdown && (
-                    <div className="mt-4 pt-4 border-t border-white/10">
-                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Audience Reactions</p>
-                      <AudienceReactionsInline breakdown={res.reactionBreakdown as Partial<Record<ReactionType, number>>} />
-                    </div>
-                  )}
                 </CardContent>
               </Card>
             </motion.div>
@@ -1120,16 +927,14 @@ export default function Result() {
                   Cortical Activation Map
                 </CardTitle>
                 <CardDescription>
-                  Brain region activation scores from Stage 1 of the pipeline — interactive 3D view — drag to rotate.
+                  Brain region activation scores from Stage 1 of the pipeline — lateral view, left hemisphere.
                   Colors indicate activation level (blue=low, green=mid, red=high).
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="flex flex-col justify-center">
-                    <Suspense fallback={null}>
-                      <Brain3D regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
-                    </Suspense>
+                    <CorticalSurface regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
                   </div>
                   <div className="h-[280px]">
                     <ResponsiveContainer width="100%" height="100%">
@@ -1203,42 +1008,37 @@ export default function Result() {
             </Card>
           </motion.div>
 
-          {/* MiroFish Swarm Agent Grid */}
+          {/* Swarm Personas */}
           <motion.div variants={itemVariants}>
             <Card className="border-white/10 bg-white/5">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <Users className="w-5 h-5 text-accent" />
-                  MiroFish Swarm
+                  MiroFish Swarm Reactions
                 </CardTitle>
-                <CardDescription>
-                  20 AI personas — see how each reacted
-                </CardDescription>
+                <CardDescription>Simulated organic audience engagement across {res.swarmPersonas.length} AI personas</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-6">
-                <AgentSwarmGrid
-                  personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
-                  visibleCount={visibleFishCount}
-                  isLoading={visibleFishCount < res.swarmPersonas.length}
-                />
-
-                {/* Swarm Summary Panel — appears after all 20 agents revealed */}
-                {visibleFishCount >= 20 && res.swarmPersonas.length > 0 && (
-                  <SwarmSummaryPanel
-                    personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
-                  />
-                )}
-
-                {/* Reaction Breakdown */}
-                {res.reactionBreakdown && visibleFishCount > 0 && (
-                  <div>
-                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">Audience Reaction Breakdown</p>
-                    <ReactionBreakdownPanel
-                      breakdown={res.reactionBreakdown as Partial<Record<ReactionType, number>>}
-                      personas={res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>}
-                    />
-                  </div>
-                )}
+              <CardContent>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {res.swarmPersonas.map((p, i) => (
+                    <div key={i} className="bg-black/30 border border-white/5 p-4 rounded-xl">
+                      <div className="flex justify-between items-start mb-2">
+                        <div>
+                          <h4 className="font-bold text-white text-sm">
+                            {p.name} <span className="text-muted-foreground font-normal">({p.age})</span>
+                          </h4>
+                          <p className="text-xs text-accent mt-0.5">{p.archetype}</p>
+                        </div>
+                        <div className="text-right shrink-0 ml-2">
+                          <span className="text-xs font-bold text-white">{(p.shareProb * 100).toFixed(0)}%</span>
+                          <span className="text-[10px] text-muted-foreground block">Share Prob</span>
+                        </div>
+                      </div>
+                      <p className="text-sm text-gray-300 italic">"{p.reaction}"</p>
+                      <Progress value={p.shareProb * 100} className="h-1 mt-3 bg-white/10 [&>div]:bg-accent" />
+                    </div>
+                  ))}
+                </div>
               </CardContent>
             </Card>
           </motion.div>
@@ -1293,9 +1093,6 @@ export default function Result() {
                   {(localVariants ?? res.contentVariants).map((variant, i) => {
                     const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
                     const scoreDelta = variant.scoreDelta;
-                    const agentInsights = res.swarmPersonas?.length
-                      ? extractAgentInsights(res.swarmPersonas as Array<{ name: string; age: number; archetype: string; shareProb: number; reaction: string; reactionType?: ReactionType }>)
-                      : null;
                     return (
                       <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
                         <div className="absolute top-4 right-4 flex flex-col items-end gap-1">
@@ -1318,40 +1115,6 @@ export default function Result() {
                             </li>
                           ))}
                         </ul>
-
-                        {/* Agent Insights — grounded in actual swarm data */}
-                        {agentInsights && (agentInsights.commentQuotes.length > 0 || agentInsights.intentPersonas.length > 0 || agentInsights.questionPersonas.length > 0) && (
-                          <div className="mt-4 pt-4 border-t border-white/8 rounded-xl bg-white/3 p-3 space-y-2">
-                            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                              <Users className="w-3 h-3" />
-                              Agent Insights
-                            </p>
-                            <div className="space-y-1.5">
-                              {agentInsights.intentPersonas.length > 0 && (
-                                <p className="text-xs text-yellow-300">
-                                  💰 {agentInsights.intentPersonas.length} agent{agentInsights.intentPersonas.length !== 1 ? "s" : ""} signalled purchase intent
-                                  {agentInsights.intentPersonas.length <= 2 ? ` — ${agentInsights.intentPersonas.join(", ")}` : ` — ${agentInsights.intentPersonas.slice(0, 2).join(", ")} +${agentInsights.intentPersonas.length - 2} more`}
-                                  {agentInsights.intentPersonas.length >= 2 ? " — add a CTA" : ""}
-                                </p>
-                              )}
-                              {agentInsights.questionPersonas.length > 0 && (
-                                <p className="text-xs text-sky-300">
-                                  ❓ {agentInsights.questionPersonas.length} agent{agentInsights.questionPersonas.length !== 1 ? "s" : ""} asked questions — consider addressing in captions
-                                </p>
-                              )}
-                              {agentInsights.commentQuotes.slice(0, 2).map((q, qi) => (
-                                <p key={qi} className="text-xs text-gray-400 italic">
-                                  💬 <span className="text-white not-italic font-medium">{q.name}</span> said: "{q.reaction.length > 80 ? q.reaction.slice(0, 80) + "…" : q.reaction}"
-                                </p>
-                              ))}
-                              {agentInsights.angerPersonas.length > 0 && (
-                                <p className="text-xs text-red-400">
-                                  😡 {agentInsights.angerPersonas.length} negative reaction{agentInsights.angerPersonas.length !== 1 ? "s" : ""} — review tone and messaging
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                        )}
 
                         {/* Generate 3 Videos (Pro feature) */}
                         {isAuthenticated && params.id && (
