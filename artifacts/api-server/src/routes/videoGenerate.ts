@@ -460,7 +460,7 @@ const SIMULATION_DURATION_SECONDS = 19;
  */
 async function generateVeo3Clip(
   prompt: string,
-  clipDurationSeconds: 5 | 8 = 8,
+  clipDurationSeconds: 8 = 8,
 ): Promise<{ buffer: Buffer | null; error: string | null }> {
   const apiKey = process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY;
 
@@ -469,6 +469,16 @@ async function generateVeo3Clip(
     await new Promise((resolve) => setTimeout(resolve, 1000));
     return { buffer: null, error: "Simulation mode: use simulateMultiSceneVariant instead" };
   }
+
+  // Retry with backoff on 429 rate limit (Veo3 quota is per-minute/per-day)
+  const MAX_RETRIES = 3;
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      // Exponential backoff: 60s, 90s, 120s
+      const waitSecs = Math.min(60 * attempt, 120);
+      console.log(`[VideoGenerate] Veo 3 rate-limited — waiting ${waitSecs}s before retry ${attempt}/${MAX_RETRIES}…`);
+      await new Promise((r) => setTimeout(r, waitSecs * 1000));
+    }
 
   try {
     // Step 1: Submit the generation job (long-running operation)
@@ -491,6 +501,17 @@ async function generateVeo3Clip(
     if (!createResp.ok) {
       const errText = await createResp.text();
       console.error(`[VideoGenerate] Veo 3 create failed ${createResp.status}:`, errText.slice(0, 500));
+      // Retry on 429 (quota exceeded) — let the loop handle backoff
+      if (createResp.status === 429 && attempt < MAX_RETRIES) {
+        // Honour Retry-After header if present (Google sends it in seconds)
+        const retryAfter = createResp.headers.get("Retry-After");
+        if (retryAfter) {
+          const waitSecs = Math.min(parseInt(retryAfter, 10) || 60, 120);
+          console.log(`[VideoGenerate] Retry-After header says ${retryAfter}s — honouring it`);
+          await new Promise((r) => setTimeout(r, waitSecs * 1000));
+        }
+        continue;
+      }
       return { buffer: null, error: `Veo 3 API error ${createResp.status}: ${errText.slice(0, 200)}` };
     }
 
@@ -598,6 +619,9 @@ async function generateVeo3Clip(
     console.error("[VideoGenerate] Veo 3 clip error:", msg);
     return { buffer: null, error: `Veo 3 request failed: ${msg}` };
   }
+  } // end for retry loop
+
+  return { buffer: null, error: "Veo 3 API quota exceeded after retries — please wait a few minutes and try again" };
 }
 
 // ─── GET /api/simulations/:id/generate-variants/prompts ───────────────────────

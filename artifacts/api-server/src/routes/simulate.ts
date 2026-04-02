@@ -806,9 +806,15 @@ async function callModalServices(
     console.log(`[Modal] TRIBE v2 responded in ${((Date.now() - tribeStart) / 1000).toFixed(1)}s — HTTP ${tribeRes.status}`);
     tribeData = tribeRes.data as Record<string, unknown>;
   } catch (err: unknown) {
-    const status = (err as { response?: { status?: number } })?.response?.status;
+    const axErr = err as { response?: { status?: number; data?: unknown } };
+    const status = axErr?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[Modal] TRIBE v2 FAILED after ${((Date.now() - tribeStart) / 1000).toFixed(1)}s — ${status ? `HTTP ${status} ` : ""}${msg}`);
+    const responseBody = axErr?.response?.data
+      ? JSON.stringify(axErr.response.data).slice(0, 800)
+      : "(no body)";
+    console.error(
+      `[Modal] TRIBE v2 FAILED after ${((Date.now() - tribeStart) / 1000).toFixed(1)}s — ${status ? `HTTP ${status} ` : ""}${msg}\n  Response body: ${responseBody}`
+    );
     throw new Error(
       `TRIBE v2 (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${tribeEndpoint}: ${msg}`
     );
