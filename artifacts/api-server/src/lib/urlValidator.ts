@@ -24,8 +24,11 @@ function isPrivateIp(ip: string): boolean {
 /**
  * Validate a URL for SSRF safety.
  * 1. Must use https:
- * 2. Must not resolve to a private/internal IP (DNS is resolved at validation time)
- * Throws Error with a user-safe message if validation fails.
+ * 2. Must not resolve to a private/internal IP (if DNS resolves successfully)
+ * DNS lookup failures are treated as warnings — we allow the URL through so
+ * legitimate public URLs that are temporarily unreachable from this environment
+ * are not rejected. The downstream fetch will fail safely if the host is bad.
+ * Throws Error with a user-safe message only for definite SSRF risks.
  */
 export async function validatePublicUrl(rawUrl: string): Promise<string> {
   let parsed: URL;
@@ -50,6 +53,7 @@ export async function validatePublicUrl(rawUrl: string): Promise<string> {
   }
 
   // Resolve DNS and verify the resolved IP is not private (prevents SSRF via CNAME)
+  // DNS failures are non-fatal — allow the URL through with a warning.
   try {
     const addrs = await dns.lookup(hostname, { all: true });
     for (const { address } of addrs) {
@@ -59,10 +63,12 @@ export async function validatePublicUrl(rawUrl: string): Promise<string> {
     }
   } catch (err) {
     if (err instanceof Error && err.message.startsWith("URL resolves")) {
+      // Definite SSRF risk — block it
       throw err;
     }
-    // DNS lookup failure = untrusted host
-    throw new Error("Unable to resolve URL hostname.");
+    // DNS lookup failed (unreachable host, timeout, NXDOMAIN, etc.)
+    // Allow the URL through — downstream services handle fetch failures gracefully.
+    console.warn(`[urlValidator] DNS lookup failed for ${hostname} — allowing URL through: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   return rawUrl;

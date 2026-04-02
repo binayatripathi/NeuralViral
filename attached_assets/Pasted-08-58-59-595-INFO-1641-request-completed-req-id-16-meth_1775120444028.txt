@@ -1,0 +1,148 @@
+08:58:59.595] INFO (1641): request completed
+    req: {
+      "id": 16,
+      "method": "POST",
+      "url": "/api/upload"
+    }
+    res: {
+      "statusCode": 400
+    }
+    responseTime: 2
+[urlScraper] Failed to fetch https://www.vivaes.net: Client network socket disconnected before secure TLS connection was established
+[Modal] Starting GPU pipeline for simulation ff800d4b-0668-4d66-ae6e-be3c6f45494e (upload: e4167b33-489d-4532-ab45-a8810bdb9093, contentType: text)
+[Modal] Calling TRIBE v2 at https://binayatripathi--neuralviral-tribe-predict.modal.run (timeout 600s)…
+(node:1641) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+[08:59:07.096] INFO (1641): request completed
+    req: {
+      "id": 17,
+      "method": "POST",
+      "url": "/api/upload"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 158
+[08:59:07.225] INFO (1641): request completed
+    req: {
+      "id": 18,
+      "method": "POST",
+      "url": "/api/simulate"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 23
+[Modal] TRIBE v2 FAILED after 19.8s — HTTP 500 Request failed with status code 500
+[NeuralViral] Modal GPU pipeline failed (TRIBE v2 (Modal) failed [HTTP 500] at https://binayatripathi--neuralviral-tribe-predict.modal.run: Request failed with status code 500), attempting fallback…
+[NeuralViral] Simulation ff800d4b-0668-4d66-ae6e-be3c6f45494e completed | mode=demo | shareToken=f78e0414-988b-41e8-83cb-ad534e93b601
+[09:00:01.395] INFO (1641): request completed
+    req: {
+      "id": 19,
+      "method": "GET",
+      "url": "/api/simulations/ff800d4b-0668-4d66-ae6e-be3c6f45494e/stream"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 54062
+[09:00:03.231] INFO (1641): request completed
+    req: {
+      "id": 20,
+      "method": "GET",
+      "url": "/api/results/ff800d4b-0668-4d66-ae6e-be3c6f45494e"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 4
+[09:00:03.240] INFO (1641): request completed
+    req: {
+      "id": 21,
+      "method": "GET",
+      "url": "/api/auth/user"
+    }
+    res: {
+      "statusCode": 304
+    }
+    responseTime: 11
+[09:00:03.802] INFO (1641): request completed
+    req: {
+      "id": 22,
+      "method": "GET",
+      "url": "/api/usage"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 2
+[09:00:03.823] INFO (1641): request completed
+    req: {
+      "id": 23,
+      "method": "GET",
+      "url": "/api/simulations/ff800d4b-0668-4d66-ae6e-be3c6f45494e/generated-variants"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 2
+[09:00:03.828] INFO (1641): request completed
+    req: {
+      "id": 24,
+      "method": "GET",
+      "url": "/api/publish/simulation/ff800d4b-0668-4d66-ae6e-be3c6f45494e"
+    }
+    res: {
+      "statusCode": 200
+    }
+    responseTime: 2
+[09:00:07.833] INFO (1641): request completed
+    req: {
+      "id": 25,
+      "method": "GET",
+      "url": "/api/results/ff800d4b-0668-4d66-ae6e-be3c6f45494e"
+    }
+    res: {
+      "statusCode": 304
+    }
+    responseTime: 4
+[09:00:07.834] INFO (1641): request completed
+    req: {
+      "id": 26,
+      "method": "GET",
+      "url": "/api/usage"
+    }
+    res: {
+      "statusCode": 304
+    }
+    responseTime: 3
+[09:00:07.842] INFO (1641): request completed
+    req: {
+      "id": 27,
+      "method": "GET",
+      "url": "/api/auth/user"
+    }
+    res: {
+      "statusCode": 304
+    }
+    responseTime: 11
+[09:00:08.059] INFO (1641): request completed
+    req: {
+      "id": 28,
+      "method": "GET",
+      "url": "/api/simulations/ff800d4b-0668-4d66-ae6e-be3c6f45494e/generated-variants"
+    }
+    res: {
+      "statusCode": 304
+    }
+    responseTime: 3
+[09:00:08.065] INFO (1641): request completed
+    req: {
+      "id": 29,
+      "method": "GET",
+      "url": "/api/publish/simulation/ff800d4b-0668-4d66-ae6e-be3c6f45494e"
+    }
+    res: {
+      "statusCode": 304
+    }
+    responseTime: 1

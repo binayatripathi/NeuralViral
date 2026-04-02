@@ -141,8 +141,8 @@ async function buildVeo3Prompts(
   try {
     const result = await callJson<PromptBuilderOutput>(
       `You are a Veo 3 video generation prompt engineer specializing in viral social media content.
-Your job is to create 2 distinct video variants, each consisting of 3 scene prompts (Hook ~7s, Core ~7s, CTA ~6s).
-The scenes will be stitched into a single 15-20 second video.
+Your job is to create 2 distinct video variants, each consisting of 3 scene prompts (Hook 8s, Core 8s, CTA 8s).
+The scenes will be stitched into a single ~24 second video ready for social media.
 
 Each scene prompt MUST follow this formula:
 [Camera/Shot type] + [Subject with visual details] + [Action/movement] + [Setting/Environment] + [Style/Lighting] + [Audio/SFX]
@@ -455,7 +455,7 @@ const SIMULATION_DURATION_SECONDS = 19;
 /**
  * Generates a single Veo 3 video clip and returns its raw buffer.
  * @param prompt - The Veo 3 prompt for this scene.
- * @param clipDurationSeconds - Target duration for the clip (5 or 8s).
+ * @param clipDurationSeconds - Target duration for the clip. Veo3 API requires 4-8s; use 8 for best results.
  * In simulation mode (no API key), callers should use simulateMultiSceneVariant() instead.
  */
 async function generateVeo3Clip(
@@ -893,28 +893,28 @@ videoGenerateRouter.post(
             // Scene 2: Core message (5s)
             console.log(`[VideoGenerate] Variant ${i}: generating core scene`);
             sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "core" });
-            // Core 5s: Hook(8) + Core(5) + CTA(5) = 18s — within 15-20s target
-            const coreResult = await generateVeo3Clip(sceneSet.corePrompt.prompt, 5);
+            // Core 8s: Hook(8) + Core(8) + CTA(8) = 24s — Veo3 API only accepts 8s clips reliably
+            const coreResult = await generateVeo3Clip(sceneSet.corePrompt.prompt, 8);
             if (coreResult.error || !coreResult.buffer) {
               throw new Error(coreResult.error ?? "Core scene generation failed");
             }
 
-            // Scene 3: CTA (5s — punchier end card)
+            // Scene 3: CTA (8s)
             console.log(`[VideoGenerate] Variant ${i}: generating CTA scene`);
             sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "cta" });
-            const ctaResult = await generateVeo3Clip(sceneSet.ctaPrompt.prompt, 5);
+            const ctaResult = await generateVeo3Clip(sceneSet.ctaPrompt.prompt, 8);
             if (ctaResult.error || !ctaResult.buffer) {
               throw new Error(ctaResult.error ?? "CTA scene generation failed");
             }
 
-            // Stitch scenes (8 + 5 + 5 = ~18s — firmly within 15-20s requirement)
+            // Stitch scenes (8 + 8 + 8 = ~24s)
             console.log(`[VideoGenerate] Variant ${i}: stitching scenes`);
             sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "stitching" });
 
             const stitchResult = await stitchVideoScenes([hookResult.buffer, coreResult.buffer, ctaResult.buffer]);
             const stitchedBuffer = stitchResult.buffer;
-            // ffprobe gives actual duration; fall back to clip target sum (8+5+5=18s)
-            durationSeconds = stitchResult.durationSeconds > 0 ? stitchResult.durationSeconds : (8 + 5 + 5);
+            // ffprobe gives actual duration; fall back to clip target sum (3 × 8s = 24s)
+            durationSeconds = stitchResult.durationSeconds > 0 ? stitchResult.durationSeconds : (8 + 8 + 8);
 
             // Upload stitched video
             console.log(`[VideoGenerate] Variant ${i}: uploading (${(stitchedBuffer.length / 1024 / 1024).toFixed(1)} MB, ~${durationSeconds}s)`);

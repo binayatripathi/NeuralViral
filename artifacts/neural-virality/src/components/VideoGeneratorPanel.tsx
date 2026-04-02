@@ -363,7 +363,7 @@ export function VideoGeneratorPanel({
           <Video className="w-4 h-4 text-purple-400" />
           <span className="text-sm font-semibold text-white">Generate Social Videos</span>
           <Badge className="bg-purple-500/20 text-purple-300 border-purple-400/30 text-[10px] px-1.5 py-0">
-            2 variants · ~18s each
+            2 variants · ~24s each
           </Badge>
           {!isPro && (
             <Badge className="bg-amber-500/20 text-amber-300 border-amber-400/30 text-[10px] px-1.5 py-0 flex items-center gap-1">
@@ -601,7 +601,7 @@ export function VideoGeneratorPanel({
               }}
             >
               <Sparkles className="w-4 h-4" />
-              {isPro ? "Generate 2 Videos (~18s each)" : "Upgrade to Pro to Generate"}
+              {isPro ? "Generate 2 Videos (~24s each)" : "Upgrade to Pro to Generate"}
             </Button>
           )}
 

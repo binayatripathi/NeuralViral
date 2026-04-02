@@ -523,6 +523,8 @@ async function runSimulationPipeline(
 
     // Scrape website context when the input is a URL — this lets every pipeline stage
     // know what the actual business/product is about instead of guessing from the URL string.
+    // If scraping fails (TLS error, timeout, etc.), we fall back to the URL itself as context
+    // so the LLM pipeline can still reason about the business from the domain name.
     let businessContext: string | null = null;
     if (contentUrl) {
       try {
@@ -530,17 +532,23 @@ async function runSimulationPipeline(
         businessContext = scraped.businessSummary || null;
         if (businessContext) {
           console.log(`[NeuralViral] Scraped business context for ${contentUrl}: ${businessContext.slice(0, 200)}…`);
+        } else {
+          // Scraping returned empty — still pass the URL so LLM can infer from domain
+          businessContext = `Source URL: ${contentUrl}`;
+          console.log(`[NeuralViral] Scraping returned no content for ${contentUrl} — using URL as context`);
         }
       } catch (scrapeErr) {
-        console.warn(`[NeuralViral] URL scraping failed for ${contentUrl}, continuing without context:`, scrapeErr);
+        // Scraping threw — still pass the URL so LLM can infer from domain
+        businessContext = `Source URL: ${contentUrl}`;
+        console.warn(`[NeuralViral] URL scraping failed for ${contentUrl}, using URL as context:`, scrapeErr instanceof Error ? scrapeErr.message : String(scrapeErr));
       }
     }
 
     // Pipeline routing (priority order with graceful degradation):
     //   1. MODAL_TOKEN_ID set AND TRIBE_ENDPOINT_URL configured AND not a demo → Modal GPU
     //      If Modal GPU fails (any HTTP or network error), falls through to the next available backend.
-    //   2. AI_INTEGRATIONS_DEV=true AND AI_INTEGRATIONS_OPENAI_BASE_URL set → LLM approximation
-    //      Used as explicit opt-in (dev/staging) or as automatic fallback when Modal GPU is unavailable.
+    //   2. AI_INTEGRATIONS_OPENAI_BASE_URL set → LLM approximation
+    //      Used as automatic fallback when Modal GPU is unavailable or fails.
     //   3. isDemo OR DEMO_MODE=true → demo data (explicit opt-in; demo sims skip GPU/LLM paths)
     //   4. No fallback available → hard failure with descriptive error
     //
@@ -563,7 +571,7 @@ async function runSimulationPipeline(
     }
 
     if (!inferenceMode) {
-      if (process.env.AI_INTEGRATIONS_DEV === "true" && process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
+      if (process.env.AI_INTEGRATIONS_OPENAI_BASE_URL) {
         if (modalFailed) {
           await updateStatus("running_tribe", 25, "TRIBE v2 (stage 1/3): Modal GPU unavailable — falling back to LLM pipeline…");
         } else {
