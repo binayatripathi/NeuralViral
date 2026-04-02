@@ -209,20 +209,13 @@ export function VideoGeneratorPanel({
 
   const loadPrompts = useCallback(async () => {
     try {
-      const res = await fetch(`${BASE}/api/video-generate/prompts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          simulationId,
-          suggestionIndex,
-          description: suggestion.description,
-          improvements: suggestion.improvements,
-          score: suggestion.score,
-        }),
-      });
+      const res = await fetch(
+        `${BASE}/api/simulations/${simulationId}/generate-variants/prompts?suggestionIndex=${suggestionIndex}`,
+        { method: "GET" },
+      );
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      setPrompts(data);
+      setPrompts({ variants: data.prompts });
     } catch (err) {
       toast({ title: "Failed to load prompts", description: String(err), variant: "destructive" });
     }
@@ -245,17 +238,13 @@ export function VideoGeneratorPanel({
     setGeneratedVariants(initial);
 
     try {
-      const res = await fetch(`${BASE}/api/video-generate/stream`, {
+      const res = await fetch(`${BASE}/api/simulations/${simulationId}/generate-variants`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: ctrl.signal,
         body: JSON.stringify({
-          simulationId,
           suggestionIndex,
-          description: suggestion.description,
-          improvements: suggestion.improvements,
-          score: suggestion.score,
-          userPrompts: prompts?.variants.map((p) => p.prompt),
+          prompts: prompts?.variants.map((p) => p.prompt),
         }),
       });
 
