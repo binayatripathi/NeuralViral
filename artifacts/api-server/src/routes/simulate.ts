@@ -551,11 +551,10 @@ async function runSimulationPipeline(
     let modalFailed = false;
     if (process.env.MODAL_TOKEN_ID && process.env.TRIBE_ENDPOINT_URL && upload && !isDemo) {
       try {
-        await updateStatus("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
-        await updateStatus("running_mirofish", 55, "MiroFish: GPU-accelerated multi-agent swarm simulation…");
-        await updateStatus("running_autoresearch", 80, "AutoResearch: GPU optimization experiment loop…");
-        result = await callModalServices(upload);
+        console.log(`[Modal] Starting GPU pipeline for simulation ${simulationId} (upload: ${upload.id}, contentType: ${upload.contentType})`);
+        result = await callModalServices(upload, updateStatus);
         inferenceMode = "gpu";
+        console.log(`[Modal] GPU pipeline completed successfully for simulation ${simulationId}`);
       } catch (modalErr) {
         const reason = modalErr instanceof Error ? modalErr.message : String(modalErr);
         console.warn(`[NeuralViral] Modal GPU pipeline failed (${reason}), attempting fallback…`);
@@ -752,7 +751,10 @@ async function readFileAsBase64(filePath: string): Promise<string | null> {
   }
 }
 
-async function callModalServices(upload: UploadRecord): Promise<Record<string, unknown>> {
+async function callModalServices(
+  upload: UploadRecord,
+  onStatus?: (status: string, progress: number, step: string) => Promise<void>,
+): Promise<Record<string, unknown>> {
   const axios = (await import("axios")).default;
 
   // Endpoint URLs must be set explicitly as environment variables after modal deploy.
@@ -786,40 +788,51 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
   };
 
   // Stage 1: TRIBE v2 cortical encoding
-  // Timeout: 360s — accommodates cold-start (~30–60s) + GPU model load (~2–5 min) + inference
+  // Timeout: 600s — GPU cold-start (~2–4 min) + model load (~1–3 min) + inference
+  await onStatus?.("running_tribe", 20, "TRIBE v2: Encoding cortical surface via Modal GPU…");
   let tribeData: Record<string, unknown>;
+  const tribeStart = Date.now();
   try {
-    const tribeRes = await axios.post(tribeEndpoint, payload, { headers, timeout: 360_000 });
+    console.log(`[Modal] Calling TRIBE v2 at ${tribeEndpoint} (timeout 600s)…`);
+    const tribeRes = await axios.post(tribeEndpoint, payload, { headers, timeout: 600_000 });
+    console.log(`[Modal] TRIBE v2 responded in ${((Date.now() - tribeStart) / 1000).toFixed(1)}s — HTTP ${tribeRes.status}`);
     tribeData = tribeRes.data as Record<string, unknown>;
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[Modal] TRIBE v2 FAILED after ${((Date.now() - tribeStart) / 1000).toFixed(1)}s — ${status ? `HTTP ${status} ` : ""}${msg}`);
     throw new Error(
       `TRIBE v2 (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${tribeEndpoint}: ${msg}`
     );
   }
 
   // Stage 2: MiroFish-Offline swarm simulation (tribe_score is the sequential dependency)
-  // Timeout: 180s — cold-start only, no large GPU model to load
+  // Timeout: 240s — cold-start only, no large GPU model to load
+  await onStatus?.("running_mirofish", 55, "MiroFish: Running GPU-accelerated multi-agent swarm simulation…");
   let mirofishData: Record<string, unknown>;
   const mirofishPayload = {
     ...payload,
     tribe_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
     content_description: `${upload.contentType} advertisement`,
   };
+  const mirofishStart = Date.now();
   try {
-    const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 180_000 });
+    console.log(`[Modal] Calling MiroFish at ${mirofishEndpoint} (timeout 240s)…`);
+    const mirofishRes = await axios.post(mirofishEndpoint, mirofishPayload, { headers, timeout: 240_000 });
+    console.log(`[Modal] MiroFish responded in ${((Date.now() - mirofishStart) / 1000).toFixed(1)}s — HTTP ${mirofishRes.status}`);
     mirofishData = mirofishRes.data as Record<string, unknown>;
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[Modal] MiroFish FAILED after ${((Date.now() - mirofishStart) / 1000).toFixed(1)}s — ${status ? `HTTP ${status} ` : ""}${msg}`);
     throw new Error(
       `MiroFish-Offline (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${mirofishEndpoint}: ${msg}`
     );
   }
 
   // Stage 3: AutoResearch optimization (neural_score + MiroFish outputs are sequential deps)
-  // Timeout: 180s — cold-start only, no large GPU model to load
+  // Timeout: 240s — cold-start only, no large GPU model to load
+  await onStatus?.("running_autoresearch", 80, "AutoResearch: Running GPU optimization experiment loop…");
   const swarmReactions = (mirofishData as { swarm_personas?: unknown[] }).swarm_personas ?? [];
   const autoPayload = {
     content_type: upload.contentType,
@@ -830,12 +843,16 @@ async function callModalServices(upload: UploadRecord): Promise<Record<string, u
     num_variants: 3,
   };
   let autoData: Record<string, unknown>;
+  const autoStart = Date.now();
   try {
-    const autoRes = await axios.post(autoresearchEndpoint, autoPayload, { headers, timeout: 180_000 });
+    console.log(`[Modal] Calling AutoResearch at ${autoresearchEndpoint} (timeout 240s)…`);
+    const autoRes = await axios.post(autoresearchEndpoint, autoPayload, { headers, timeout: 240_000 });
+    console.log(`[Modal] AutoResearch responded in ${((Date.now() - autoStart) / 1000).toFixed(1)}s — HTTP ${autoRes.status}`);
     autoData = autoRes.data as Record<string, unknown>;
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response?.status;
     const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[Modal] AutoResearch FAILED after ${((Date.now() - autoStart) / 1000).toFixed(1)}s — ${status ? `HTTP ${status} ` : ""}${msg}`);
     throw new Error(
       `AutoResearch (Modal) failed${status ? ` [HTTP ${status}]` : ""} at ${autoresearchEndpoint}: ${msg}`
     );
