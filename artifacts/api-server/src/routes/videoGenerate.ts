@@ -5,7 +5,7 @@ import {
   generatedVariantsTable,
   usersTable,
 } from "@workspace/db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import { callJson } from "../lib/ai-virality-analysis";
 import { openai } from "../lib/ai-client";
 import { objectStorageClient } from "../lib/objectStorage";
@@ -452,6 +452,35 @@ interface Veo3OperationResponse {
 const SIMULATION_VIDEO_URL = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4";
 const SIMULATION_DURATION_SECONDS = 19;
 
+// ─── Global Veo3 Concurrency Semaphore ────────────────────────────────────────
+// Limits simultaneous Veo3 API calls across all users to prevent quota bursts.
+// Max 2 concurrent calls; excess calls queue and wait rather than failing.
+
+const VEO3_MAX_CONCURRENT = 2;
+let veo3ActiveCount = 0;
+const veo3Queue: Array<() => void> = [];
+
+function veo3SemaphoreAcquire(): Promise<void> {
+  return new Promise((resolve) => {
+    if (veo3ActiveCount < VEO3_MAX_CONCURRENT) {
+      veo3ActiveCount++;
+      resolve();
+    } else {
+      veo3Queue.push(resolve);
+    }
+  });
+}
+
+function veo3SemaphoreRelease(): void {
+  const next = veo3Queue.shift();
+  if (next) {
+    // Hand the slot directly to the next waiter without changing the count
+    next();
+  } else {
+    veo3ActiveCount--;
+  }
+}
+
 /**
  * Generates a single Veo 3 video clip and returns its raw buffer.
  * @param prompt - The Veo 3 prompt for this scene.
@@ -470,6 +499,153 @@ async function generateVeo3Clip(
     return { buffer: null, error: "Simulation mode: use simulateMultiSceneVariant instead" };
   }
 
+  // Per-attempt inner function — acquires and releases the semaphore for each attempt.
+  // Returns { buffer, error, retry429 } where retry429=true means the caller should retry.
+  const runAttempt = async (): Promise<{ buffer: Buffer | null; error: string | null; retry429?: boolean }> => {
+    await veo3SemaphoreAcquire();
+    try {
+      // Step 1: Submit the generation job (long-running operation)
+      const createResp = await fetch(
+        `${GEMINI_BASE}/models/${VEO3_MODEL}:predictLongRunning?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            instances: [{ prompt }],
+            parameters: {
+              aspectRatio: "9:16",
+              durationSeconds: clipDurationSeconds,
+            },
+          }),
+          signal: AbortSignal.timeout(30_000),
+        },
+      );
+
+      if (!createResp.ok) {
+        const errText = await createResp.text();
+        console.error(`[VideoGenerate] Veo 3 create failed ${createResp.status}:`, errText.slice(0, 500));
+        // Signal retry on 429 (quota exceeded) — backoff handled in outer loop
+        if (createResp.status === 429) {
+          // Honour Retry-After header if present (Google sends it in seconds)
+          const retryAfter = createResp.headers.get("Retry-After");
+          if (retryAfter) {
+            const waitSecs = Math.min(parseInt(retryAfter, 10) || 60, 120);
+            console.log(`[VideoGenerate] Retry-After header says ${retryAfter}s — honouring it`);
+            await new Promise((r) => setTimeout(r, waitSecs * 1000));
+          }
+          return { buffer: null, error: null, retry429: true };
+        }
+        return { buffer: null, error: `Veo 3 API error ${createResp.status}: ${errText.slice(0, 200)}` };
+      }
+
+      const operation = await createResp.json() as Veo3OperationResponse;
+      const opName = operation.name;
+
+      if (!opName) {
+        console.error("[VideoGenerate] Veo 3 returned no operation name:", JSON.stringify(operation).slice(0, 300));
+        return { buffer: null, error: "Veo 3 API returned no operation name" };
+      }
+
+      console.log(`[VideoGenerate] Veo 3 clip operation started: ${opName}`);
+
+      // Step 2: Poll until done (max 8 minutes for Veo 3 generation)
+      const maxWaitMs = 8 * 60 * 1000;
+      const pollIntervalMs = 5_000;
+      const startTime = Date.now();
+
+      while (Date.now() - startTime < maxWaitMs) {
+        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+
+        const pollResp = await fetch(
+          `${GEMINI_BASE}/${opName}?key=${apiKey}`,
+          { signal: AbortSignal.timeout(30_000) },
+        );
+
+        if (!pollResp.ok) {
+          const errText = await pollResp.text();
+          return { buffer: null, error: `Veo 3 poll error ${pollResp.status}: ${errText.slice(0, 200)}` };
+        }
+
+        const pollData = await pollResp.json() as Veo3OperationResponse;
+
+        if (pollData.error) {
+          return { buffer: null, error: `Veo 3 generation failed: ${pollData.error.message ?? JSON.stringify(pollData.error)}` };
+        }
+
+        if (!pollData.done) {
+          console.log(`[VideoGenerate] Veo 3 still generating (${Math.round((Date.now() - startTime) / 1000)}s)...`);
+          continue;
+        }
+
+        // Done — extract video
+        const videoResponse = pollData.response?.generateVideoResponse;
+
+        if (!videoResponse) {
+          console.error("[VideoGenerate] Veo 3 done but no generateVideoResponse:", JSON.stringify(pollData).slice(0, 500));
+          return { buffer: null, error: "Veo 3 returned no video response" };
+        }
+
+        if (videoResponse.raiMediaFilteredCount && videoResponse.raiMediaFilteredCount > 0) {
+          const reasons = videoResponse.raiMediaFilteredReasons?.join(", ") ?? "content policy";
+          return { buffer: null, error: `Video blocked by safety filters: ${reasons}` };
+        }
+
+        const samples = videoResponse.generatedSamples;
+        if (!samples || samples.length === 0) {
+          return { buffer: null, error: "Veo 3 returned no generated samples" };
+        }
+
+        const video = samples[0].video;
+        if (!video) {
+          return { buffer: null, error: "Veo 3 sample contains no video object" };
+        }
+
+        // Gemini Files API URI — download the video bytes using the API key
+        if (video.uri && !video.videoBytes) {
+          console.log("[VideoGenerate] Veo 3 returned Files API URI, downloading bytes from:", video.uri);
+          try {
+            const downloadUrl = video.uri.includes("?")
+              ? `${video.uri}&key=${apiKey}`
+              : `${video.uri}?key=${apiKey}`;
+            const downloadResp = await fetch(downloadUrl, {
+              signal: AbortSignal.timeout(120_000),
+              headers: { "Accept": "video/mp4,video/*,*/*" },
+            });
+            if (!downloadResp.ok) {
+              const errText = await downloadResp.text();
+              return { buffer: null, error: `Failed to download video from Gemini Files API: ${downloadResp.status} — ${errText.slice(0, 200)}` };
+            }
+            const arrayBuffer = await downloadResp.arrayBuffer();
+            const buf = Buffer.from(arrayBuffer);
+            console.log(`[VideoGenerate] Downloaded ${(buf.length / 1024 / 1024).toFixed(1)} MB clip from Files API`);
+            return { buffer: buf, error: null };
+          } catch (downloadErr) {
+            const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+            console.error("[VideoGenerate] Failed to download from Files API URI:", msg);
+            return { buffer: null, error: `Failed to retrieve video from Gemini Files API: ${msg}` };
+          }
+        }
+
+        if (!video.videoBytes) {
+          console.error("[VideoGenerate] Veo 3 video object has no bytes:", JSON.stringify(video).slice(0, 200));
+          return { buffer: null, error: "Veo 3 returned no video bytes" };
+        }
+
+        const buf = Buffer.from(video.videoBytes, "base64");
+        console.log(`[VideoGenerate] Clip generated (${(buf.length / 1024 / 1024).toFixed(1)} MB)`);
+        return { buffer: buf, error: null };
+      }
+
+      return { buffer: null, error: "Veo 3 clip generation timed out after 8 minutes" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("[VideoGenerate] Veo 3 clip error:", msg);
+      return { buffer: null, error: `Veo 3 request failed: ${msg}` };
+    } finally {
+      veo3SemaphoreRelease();
+    }
+  };
+
   // Retry with backoff on 429 rate limit (Veo3 quota is per-minute/per-day)
   const MAX_RETRIES = 3;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -480,146 +656,14 @@ async function generateVeo3Clip(
       await new Promise((r) => setTimeout(r, waitSecs * 1000));
     }
 
-  try {
-    // Step 1: Submit the generation job (long-running operation)
-    const createResp = await fetch(
-      `${GEMINI_BASE}/models/${VEO3_MODEL}:predictLongRunning?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          instances: [{ prompt }],
-          parameters: {
-            aspectRatio: "9:16",
-            durationSeconds: clipDurationSeconds,
-          },
-        }),
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
-
-    if (!createResp.ok) {
-      const errText = await createResp.text();
-      console.error(`[VideoGenerate] Veo 3 create failed ${createResp.status}:`, errText.slice(0, 500));
-      // Retry on 429 (quota exceeded) — let the loop handle backoff
-      if (createResp.status === 429 && attempt < MAX_RETRIES) {
-        // Honour Retry-After header if present (Google sends it in seconds)
-        const retryAfter = createResp.headers.get("Retry-After");
-        if (retryAfter) {
-          const waitSecs = Math.min(parseInt(retryAfter, 10) || 60, 120);
-          console.log(`[VideoGenerate] Retry-After header says ${retryAfter}s — honouring it`);
-          await new Promise((r) => setTimeout(r, waitSecs * 1000));
-        }
-        continue;
-      }
-      return { buffer: null, error: `Veo 3 API error ${createResp.status}: ${errText.slice(0, 200)}` };
+    const result = await runAttempt();
+    if (result.retry429 && attempt < MAX_RETRIES) {
+      continue;
     }
-
-    const operation = await createResp.json() as Veo3OperationResponse;
-    const opName = operation.name;
-
-    if (!opName) {
-      console.error("[VideoGenerate] Veo 3 returned no operation name:", JSON.stringify(operation).slice(0, 300));
-      return { buffer: null, error: "Veo 3 API returned no operation name" };
+    if (!result.retry429) {
+      return { buffer: result.buffer, error: result.error };
     }
-
-    console.log(`[VideoGenerate] Veo 3 clip operation started: ${opName}`);
-
-    // Step 2: Poll until done (max 8 minutes for Veo 3 generation)
-    const maxWaitMs = 8 * 60 * 1000;
-    const pollIntervalMs = 5_000;
-    const startTime = Date.now();
-
-    while (Date.now() - startTime < maxWaitMs) {
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-
-      const pollResp = await fetch(
-        `${GEMINI_BASE}/${opName}?key=${apiKey}`,
-        { signal: AbortSignal.timeout(30_000) },
-      );
-
-      if (!pollResp.ok) {
-        const errText = await pollResp.text();
-        return { buffer: null, error: `Veo 3 poll error ${pollResp.status}: ${errText.slice(0, 200)}` };
-      }
-
-      const pollData = await pollResp.json() as Veo3OperationResponse;
-
-      if (pollData.error) {
-        return { buffer: null, error: `Veo 3 generation failed: ${pollData.error.message ?? JSON.stringify(pollData.error)}` };
-      }
-
-      if (!pollData.done) {
-        console.log(`[VideoGenerate] Veo 3 still generating (${Math.round((Date.now() - startTime) / 1000)}s)...`);
-        continue;
-      }
-
-      // Done — extract video
-      const videoResponse = pollData.response?.generateVideoResponse;
-
-      if (!videoResponse) {
-        console.error("[VideoGenerate] Veo 3 done but no generateVideoResponse:", JSON.stringify(pollData).slice(0, 500));
-        return { buffer: null, error: "Veo 3 returned no video response" };
-      }
-
-      if (videoResponse.raiMediaFilteredCount && videoResponse.raiMediaFilteredCount > 0) {
-        const reasons = videoResponse.raiMediaFilteredReasons?.join(", ") ?? "content policy";
-        return { buffer: null, error: `Video blocked by safety filters: ${reasons}` };
-      }
-
-      const samples = videoResponse.generatedSamples;
-      if (!samples || samples.length === 0) {
-        return { buffer: null, error: "Veo 3 returned no generated samples" };
-      }
-
-      const video = samples[0].video;
-      if (!video) {
-        return { buffer: null, error: "Veo 3 sample contains no video object" };
-      }
-
-      // Gemini Files API URI — download the video bytes using the API key
-      if (video.uri && !video.videoBytes) {
-        console.log("[VideoGenerate] Veo 3 returned Files API URI, downloading bytes from:", video.uri);
-        try {
-          const downloadUrl = video.uri.includes("?")
-            ? `${video.uri}&key=${apiKey}`
-            : `${video.uri}?key=${apiKey}`;
-          const downloadResp = await fetch(downloadUrl, {
-            signal: AbortSignal.timeout(120_000),
-            headers: { "Accept": "video/mp4,video/*,*/*" },
-          });
-          if (!downloadResp.ok) {
-            const errText = await downloadResp.text();
-            return { buffer: null, error: `Failed to download video from Gemini Files API: ${downloadResp.status} — ${errText.slice(0, 200)}` };
-          }
-          const arrayBuffer = await downloadResp.arrayBuffer();
-          const buf = Buffer.from(arrayBuffer);
-          console.log(`[VideoGenerate] Downloaded ${(buf.length / 1024 / 1024).toFixed(1)} MB clip from Files API`);
-          return { buffer: buf, error: null };
-        } catch (downloadErr) {
-          const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
-          console.error("[VideoGenerate] Failed to download from Files API URI:", msg);
-          return { buffer: null, error: `Failed to retrieve video from Gemini Files API: ${msg}` };
-        }
-      }
-
-      if (!video.videoBytes) {
-        console.error("[VideoGenerate] Veo 3 video object has no bytes:", JSON.stringify(video).slice(0, 200));
-        return { buffer: null, error: "Veo 3 returned no video bytes" };
-      }
-
-      const buf = Buffer.from(video.videoBytes, "base64");
-      console.log(`[VideoGenerate] Clip generated (${(buf.length / 1024 / 1024).toFixed(1)} MB)`);
-      return { buffer: buf, error: null };
-    }
-
-    return { buffer: null, error: "Veo 3 clip generation timed out after 8 minutes" };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error("[VideoGenerate] Veo 3 clip error:", msg);
-    return { buffer: null, error: `Veo 3 request failed: ${msg}` };
   }
-  } // end for retry loop
 
   return { buffer: null, error: "Veo 3 API quota exceeded after retries — please wait a few minutes and try again" };
 }
@@ -738,60 +782,133 @@ videoGenerateRouter.post(
       return;
     }
 
-    try {
-      const [sim] = await db
-        .select()
-        .from(simulationsTable)
-        .where(and(
-          eq(simulationsTable.id, simId),
-          eq(simulationsTable.userId, req.user!.id),
-        ));
+    // Per-user generation lock: atomically check for in-progress work and
+    // reserve new queued rows within a single DB transaction. This prevents race
+    // conditions from two simultaneous requests both passing the lock check.
+    const userId = req.user!.id;
 
-      if (!sim) {
+    // Outer-scope variables populated inside the transaction and used below
+    let insertedIds: string[] = [];
+    let lockBlocked = false;
+    // Sim data extracted inside transaction and reused in the generation flow
+    let txSimResult: Record<string, unknown> | null = null;
+    let txSuggestion: { rank: number; description: string; score: number; improvements: string[] } | null = null;
+    let txBrainRegions: Array<{ name: string; score: number; category: string }> = [];
+    let txSwarm: SwarmContext = { swarmConclusion: null, topInsights: null, topConverterArchetypes: [], lowestConverterArchetypes: [] };
+    let txSimContext: SimulationContext = { contentType: "video" };
+
+    try {
+      await db.transaction(async (tx) => {
+        // Acquire per-user advisory xact lock (auto-released at tx end, non-blocking).
+        // pg_try_advisory_xact_lock returns false if another tx already holds it.
+        const lockResult = await tx.execute(
+          sql`SELECT pg_try_advisory_xact_lock(hashtext(${userId})) AS acquired`,
+        );
+        const acquired = (lockResult.rows[0] as { acquired: boolean }).acquired;
+        if (!acquired) {
+          lockBlocked = true;
+          return;
+        }
+
+        // Inside the lock: check for any in-progress rows for this user
+        const inProgress = await tx
+          .select({ id: generatedVariantsTable.id })
+          .from(generatedVariantsTable)
+          .where(and(
+            eq(generatedVariantsTable.userId, userId),
+            inArray(generatedVariantsTable.status, ["queued", "generating"]),
+          ));
+
+        if (inProgress.length > 0) {
+          lockBlocked = true;
+          return;
+        }
+
+        // Fetch simulation within the transaction
+        const [sim] = await tx
+          .select()
+          .from(simulationsTable)
+          .where(and(
+            eq(simulationsTable.id, simId),
+            eq(simulationsTable.userId, userId),
+          ));
+
+        if (!sim) throw new Error("SIM_NOT_FOUND");
+
+        txSimResult = sim.result as Record<string, unknown> | null;
+        const contentVariants = (txSimResult?.contentVariants as Array<{
+          rank: number;
+          description: string;
+          score: number;
+          improvements: string[];
+        }>) ?? [];
+
+        txSuggestion = contentVariants[suggestionIndex] ?? null;
+        if (!txSuggestion) throw new Error("BAD_SUGGESTION_INDEX");
+
+        txBrainRegions = (txSimResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
+        const swarmAgents = (txSimResult?.swarmAgents ?? txSimResult?.swarmPersonas) as Array<{ archetype: string; shareProb: number; action?: string }> | undefined;
+        const sortedAgents = swarmAgents ? [...swarmAgents].sort((a, b) => b.shareProb - a.shareProb) : [];
+        txSwarm = {
+          swarmConclusion: txSimResult?.swarmConclusion as string | null | undefined,
+          topInsights: txSimResult?.swarmTopInsights as string[] | null | undefined,
+          topConverterArchetypes: sortedAgents.slice(0, 3).map((a) => a.archetype),
+          lowestConverterArchetypes: sortedAgents.slice(-3).reverse().map((a) => a.archetype),
+        };
+        txSimContext = {
+          productName: txSimResult?.productName as string | undefined ?? txSimResult?.brandName as string | undefined,
+          campaignGoal: txSimResult?.campaignGoal as string | undefined ?? txSimResult?.objective as string | undefined,
+          contentType: "video",
+        };
+        txSimContext.ctaActionPhrase = deriveCTAActionPhrase(txSimContext);
+
+        // Insert placeholder queued rows atomically inside the lock
+        for (let i = 0; i < 2; i++) {
+          const [record] = await tx
+            .insert(generatedVariantsTable)
+            .values({
+              simulationId: simId,
+              userId,
+              suggestionIndex,
+              variantIndex: i,
+              prompt: "",
+              status: "queued",
+              originalScore: txSuggestion.score,
+            })
+            .returning({ id: generatedVariantsTable.id });
+          insertedIds.push(record.id);
+        }
+      });
+    } catch (txErr) {
+      const msg = txErr instanceof Error ? txErr.message : String(txErr);
+      if (msg === "SIM_NOT_FOUND") {
         res.status(404).json({ error: "Simulation not found" });
         return;
       }
-
-      const simResult = sim.result as Record<string, unknown> | null;
-      const contentVariants = (simResult?.contentVariants as Array<{
-        rank: number;
-        description: string;
-        score: number;
-        improvements: string[];
-      }>) ?? [];
-
-      const suggestion = contentVariants[suggestionIndex];
-      if (!suggestion) {
+      if (msg === "BAD_SUGGESTION_INDEX") {
         res.status(400).json({ error: "Suggestion index out of range" });
         return;
       }
+      throw txErr;
+    }
 
-      const brainRegions = (simResult?.brainRegions as Array<{ name: string; score: number; category: string }>) ?? [];
+    if (lockBlocked) {
+      res.status(409).json({
+        error: "A video generation is already in progress — please wait for it to finish",
+        code: "GENERATION_IN_PROGRESS",
+      });
+      return;
+    }
 
-      const swarmAgents = (simResult?.swarmAgents ?? simResult?.swarmPersonas) as Array<{ archetype: string; shareProb: number; action?: string }> | undefined;
-      const sortedAgents = swarmAgents ? [...swarmAgents].sort((a, b) => b.shareProb - a.shareProb) : [];
-      const swarm: SwarmContext = {
-        swarmConclusion: simResult?.swarmConclusion as string | null | undefined,
-        topInsights: simResult?.swarmTopInsights as string[] | null | undefined,
-        topConverterArchetypes: sortedAgents.slice(0, 3).map((a) => a.archetype),
-        lowestConverterArchetypes: sortedAgents.slice(-3).reverse().map((a) => a.archetype),
-      };
+    // At this point insertedIds has 2 queued rows and txSuggestion/txSimResult are set.
+    const suggestion = txSuggestion!;
 
-      const simContext: SimulationContext = {
-        productName: simResult?.productName as string | undefined
-          ?? simResult?.brandName as string | undefined,
-        campaignGoal: simResult?.campaignGoal as string | undefined
-          ?? simResult?.objective as string | undefined,
-        contentType: "video",
-      };
-      simContext.ctaActionPhrase = deriveCTAActionPhrase(simContext);
-
-      // Build or use user-provided scene sets (2 variants)
+    try {
+      // Build scene sets (LLM calls) — this is done outside the transaction since it's slow
       let sceneSets: SceneSet[];
       if (userPrompts && userPrompts.length === 2) {
-        // User provided custom prompts — wrap them as hook prompts with stub core/CTA
-        const productName = simContext.productName ?? "the product";
-        const campaignGoal = simContext.campaignGoal ?? "drive engagement";
+        const productName = txSimContext.productName ?? "the product";
+        const campaignGoal = txSimContext.campaignGoal ?? "drive engagement";
         sceneSets = userPrompts.map((p, i) => ({
           hookPrompt: {
             prompt: p,
@@ -825,29 +942,21 @@ videoGenerateRouter.post(
         sceneSets = await buildVeo3Prompts(
           suggestion.description,
           suggestion.improvements,
-          brainRegions,
+          txBrainRegions,
           "video",
-          swarm,
-          simContext,
+          txSwarm,
+          txSimContext,
         );
       }
 
-      // Insert 2 variant records as "queued"
-      const insertedIds: string[] = [];
+      // Update the queued rows with the real prompts (rows were inserted with placeholder "")
       for (let i = 0; i < 2; i++) {
-        const [record] = await db
-          .insert(generatedVariantsTable)
-          .values({
-            simulationId: simId,
-            userId: req.user!.id,
-            suggestionIndex,
-            variantIndex: i,
-            prompt: sceneSets[i]?.hookPrompt.prompt ?? "",
-            status: "queued",
-            originalScore: suggestion.score,
-          })
-          .returning({ id: generatedVariantsTable.id });
-        insertedIds.push(record.id);
+        if (insertedIds[i] && sceneSets[i]) {
+          await db
+            .update(generatedVariantsTable)
+            .set({ prompt: sceneSets[i].hookPrompt.prompt })
+            .where(eq(generatedVariantsTable.id, insertedIds[i]));
+        }
       }
 
       // Set SSE headers
@@ -991,6 +1100,21 @@ videoGenerateRouter.post(
       res.end();
     } catch (err) {
       console.error("[VideoGenerate] Generate variants error:", err);
+      // Release the generation lock by marking any still-queued/generating rows
+      // as failed so future requests are not blocked.
+      if (insertedIds.length > 0) {
+        try {
+          await db
+            .update(generatedVariantsTable)
+            .set({ status: "failed", errorMessage: "Generation aborted due to internal error" })
+            .where(and(
+              inArray(generatedVariantsTable.id, insertedIds),
+              inArray(generatedVariantsTable.status, ["queued", "generating"]),
+            ));
+        } catch (cleanupErr) {
+          console.error("[VideoGenerate] Failed to release generation lock on error:", cleanupErr);
+        }
+      }
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ type: "error", error: "Internal server error" })}\n\n`);
         res.end();

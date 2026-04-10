@@ -759,6 +759,65 @@ async function readFileAsBase64(filePath: string): Promise<string | null> {
   }
 }
 
+/**
+ * Pre-fetch a URL's content server-side so Modal/TRIBE never has to
+ * download from cloud-blocked origins.
+ *
+ * - text content_type: scrape the page, encode as UTF-8 .txt bytes
+ * - video/audio/image content_type: stream-download with 30s timeout / 50 MB cap
+ * - Returns null (not base64) if the URL is null or download fails (caller falls back gracefully)
+ */
+async function prefetchUrlAsBase64(url: string | null, contentType: string): Promise<string | null> {
+  if (!url) return null;
+
+  try {
+    if (contentType === "text") {
+      const { scrapeBusinessContext: scrape } = await import("../lib/urlScraper");
+      const ctx = await scrape(url);
+      const text = ctx.businessSummary || ctx.bodyTextSnippet || url;
+      const buf = Buffer.from(text, "utf8");
+      console.log(`[simulate] Pre-fetched text URL (${buf.length} bytes) for TRIBE: ${url}`);
+      return buf.toString("base64");
+    }
+
+    // video / audio / image — stream-download with 30s timeout and 50 MB cap
+    const MAX_BYTES = 50 * 1024 * 1024;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const resp = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!resp.ok || !resp.body) {
+        console.warn(`[simulate] Pre-fetch URL ${url} returned HTTP ${resp.status} — sending url fallback`);
+        return null;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const reader = resp.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > MAX_BYTES) {
+          console.warn(`[simulate] Pre-fetch URL ${url} exceeded 50 MB cap — truncating`);
+          chunks.push(Buffer.from(value));
+          break;
+        }
+        chunks.push(Buffer.from(value));
+      }
+      const buf = Buffer.concat(chunks);
+      console.log(`[simulate] Pre-fetched ${contentType} URL (${(buf.length / 1024 / 1024).toFixed(1)} MB) for TRIBE: ${url}`);
+      return buf.toString("base64");
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[simulate] prefetchUrlAsBase64 failed for ${url}: ${msg} — sending null`);
+    return null;
+  }
+}
+
 async function callModalServices(
   upload: UploadRecord,
   onStatus?: (status: string, progress: number, step: string) => Promise<void>,
@@ -787,11 +846,11 @@ async function callModalServices(
 
   const file_b64 = upload.filePath
     ? await readFileAsBase64(upload.filePath)
-    : null;
+    : await prefetchUrlAsBase64(upload.url ?? null, upload.contentType);
 
   const payload = {
     file_b64,
-    url: file_b64 ? null : (upload.url ?? null),
+    url: null,
     content_type: upload.contentType,
   };
 
