@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  X, Play, Pause, Volume2, VolumeX, Maximize, Minimize,
+  X, Play, Pause, Volume2, VolumeX, Maximize, Minimize, Send,
 } from "lucide-react";
 
 export interface VideoModalProps {
@@ -10,6 +10,7 @@ export interface VideoModalProps {
   videoUrl: string;
   title?: string;
   subtitle?: string;
+  onPostToSocial?: () => void;
 }
 
 function formatTime(seconds: number): string {
@@ -18,7 +19,7 @@ function formatTime(seconds: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function VideoModal({ isOpen, onClose, videoUrl, title, subtitle }: VideoModalProps) {
+export function VideoModal({ isOpen, onClose, videoUrl, title, subtitle, onPostToSocial }: VideoModalProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
@@ -316,13 +317,25 @@ export function VideoModal({ isOpen, onClose, videoUrl, title, subtitle }: Video
                     <p className="text-white/50 text-xs truncate">{subtitle}</p>
                   )}
                 </div>
-                <button
-                  onClick={(e) => { e.stopPropagation(); onClose(); }}
-                  className="ml-3 shrink-0 w-8 h-8 rounded-full bg-black/50 border border-white/10 flex items-center justify-center text-white/70 hover:text-white hover:bg-black/70 transition-colors"
-                  aria-label="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5 ml-3 shrink-0">
+                  {onPostToSocial && (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onPostToSocial(); }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-purple-600/80 border border-purple-400/30 text-white text-xs font-medium hover:bg-purple-600 transition-colors"
+                      aria-label="Post to Social"
+                    >
+                      <Send className="w-3 h-3" />
+                      Post to Social
+                    </button>
+                  )}
+                  <button
+                    onClick={(e) => { e.stopPropagation(); onClose(); }}
+                    className="w-8 h-8 rounded-full bg-black/50 border border-white/10 flex items-center justify-center text-white/70 hover:text-white hover:bg-black/70 transition-colors"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </motion.div>
 
               <motion.div

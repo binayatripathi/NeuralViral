@@ -1,12 +1,17 @@
 import React, { useState } from "react";
 import { motion } from "framer-motion";
-import { Play, Film } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { Play, Film, Send, Check, X, Calendar, RefreshCw, Settings } from "lucide-react";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { CorticalPulse, SwarmIntelligence, CreatorHook, AgencyPitch, ScoreReveal, MindScience } from "../components/videos";
 import { VideoModal } from "../components/VideoModal";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
+
+const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
 interface MarketingVideo {
-
   id: string;
   title: string;
   description: string | null;
@@ -15,6 +20,13 @@ interface MarketingVideo {
   thumbnailUrl: string | null;
   durationSeconds: number;
   renderedAt: string | null;
+}
+
+interface PostizChannel {
+  id: string;
+  name: string;
+  type: string;
+  picture?: string;
 }
 
 const AESTHETIC_GRADIENTS: Record<string, string> = {
@@ -183,8 +195,210 @@ function VideoCard({ video, onClick }: { video: MarketingVideo; onClick: () => v
   );
 }
 
+function MarketingVideoPublishModal({
+  video,
+  onClose,
+}: {
+  video: MarketingVideo;
+  onClose: () => void;
+}) {
+  const { toast } = useToast();
+  const [caption, setCaption] = useState(`${video.title} — ${video.description ?? "Watch now"}`);
+  const [selectedChannels, setSelectedChannels] = useState<string[]>([]);
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [posted, setPosted] = useState(false);
+
+  const { data: postizConn } = useQuery({
+    queryKey: ["postiz-connection"],
+    queryFn: async () => {
+      const res = await fetch(`${BASE}/api/postiz/connection`, { credentials: "include" });
+      if (!res.ok) return { connected: false, channels: [] as PostizChannel[] };
+      return res.json() as Promise<{ connected: boolean; channels: PostizChannel[] }>;
+    },
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: async (payload: { channelIds: string[]; caption: string; scheduledAt?: string }) => {
+      const videoUrl = video.videoUrl
+        ? `${window.location.origin}/api/storage${video.videoUrl}`
+        : "";
+      const res = await fetch(`${BASE}/api/publish/video`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          videoUrl,
+          channelIds: payload.channelIds,
+          caption: payload.caption,
+          scheduledAt: payload.scheduledAt,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Failed to publish");
+      return data;
+    },
+    onSuccess: (_, vars) => {
+      const msg = vars.scheduledAt
+        ? `Scheduled for ${new Date(vars.scheduledAt).toLocaleString()}`
+        : "Your video has been shared to Postiz.";
+      toast({ title: "Success!", description: msg });
+      setPosted(true);
+    },
+    onError: (err: Error) => {
+      toast({ title: "Publish failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const toggleChannel = (id: string) => {
+    setSelectedChannels((prev) =>
+      prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id],
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="bg-[hsl(var(--card))] border border-white/10 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
+        <div className="flex items-center justify-between p-6 border-b border-white/10">
+          <div>
+            <h3 className="font-bold text-white text-base">Post to Social</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">{video.title}</p>
+          </div>
+          <button onClick={onClose} className="text-muted-foreground hover:text-white transition-colors">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {posted ? (
+          <div className="p-8 text-center">
+            <div className="w-14 h-14 rounded-full bg-green-500/20 flex items-center justify-center mx-auto mb-4">
+              <Check className="w-7 h-7 text-green-400" />
+            </div>
+            <p className="text-white font-semibold text-lg">Posted!</p>
+            <p className="text-muted-foreground text-sm mt-1">Your video link has been sent to Postiz.</p>
+            <Button onClick={onClose} className="mt-6">Close</Button>
+          </div>
+        ) : (
+          <div className="p-6 space-y-5">
+            <div>
+              <Label className="text-white mb-1.5 block">Caption</Label>
+              <Textarea
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                rows={3}
+                className="bg-white/5 border-white/20 text-white resize-none text-sm"
+              />
+              <p className="text-xs text-muted-foreground mt-1">The video link will be appended automatically.</p>
+            </div>
+
+            <div>
+              <Label className="text-white mb-1.5 block">Select Channels</Label>
+              {!postizConn?.connected ? (
+                <div className="p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-lg text-sm text-yellow-300 flex items-start gap-2">
+                  <Settings className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Connect your Postiz account in{" "}
+                    <a href="/settings" className="underline hover:text-yellow-200">Settings</a>{" "}
+                    to select channels.
+                  </span>
+                </div>
+              ) : postizConn.channels.length === 0 ? (
+                <div className="p-3 bg-white/5 border border-white/10 rounded-lg text-sm text-muted-foreground">
+                  No channels found. Add social accounts in Postiz first.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {postizConn.channels.map((ch) => (
+                    <button
+                      key={ch.id}
+                      onClick={() => toggleChannel(ch.id)}
+                      className={`w-full flex items-center gap-3 p-3 rounded-lg border transition-all text-left ${
+                        selectedChannels.includes(ch.id)
+                          ? "bg-primary/10 border-primary/40 text-white"
+                          : "bg-white/5 border-white/10 text-muted-foreground hover:border-white/20 hover:text-white"
+                      }`}
+                    >
+                      {ch.picture ? (
+                        <img src={ch.picture} alt={ch.name} className="w-7 h-7 rounded-full" />
+                      ) : (
+                        <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold">
+                          {ch.name.charAt(0)}
+                        </div>
+                      )}
+                      <span className="flex-1 font-medium text-sm">{ch.name}</span>
+                      <span className="text-xs capitalize text-muted-foreground">{ch.type}</span>
+                      {selectedChannels.includes(ch.id) && (
+                        <Check className="w-4 h-4 text-primary shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <Label className="text-white mb-1.5 flex items-center gap-2 block">
+                <Calendar className="w-4 h-4 text-muted-foreground" />
+                Schedule (optional)
+              </Label>
+              <input
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(e) => setScheduledAt(e.target.value)}
+                className="w-full bg-white/5 border border-white/20 text-white rounded-md px-3 py-2 text-sm focus:outline-none focus:border-primary/60"
+              />
+              <p className="text-xs text-muted-foreground mt-1">Leave blank to post immediately.</p>
+            </div>
+          </div>
+        )}
+
+        {!posted && (
+          <div className="p-6 border-t border-white/10 space-y-3">
+            <div className="flex gap-3">
+              <Button
+                className="flex-1 gap-2"
+                disabled={
+                  !caption.trim() ||
+                  selectedChannels.length === 0 ||
+                  !postizConn?.connected ||
+                  publishMutation.isPending
+                }
+                onClick={() => publishMutation.mutate({ channelIds: selectedChannels, caption: caption.trim() })}
+              >
+                {publishMutation.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                Post Now
+              </Button>
+              <Button
+                variant="outline"
+                className="flex-1 gap-2 border-purple-400/40 text-purple-300 hover:bg-purple-400/10"
+                disabled={
+                  !caption.trim() ||
+                  selectedChannels.length === 0 ||
+                  !scheduledAt ||
+                  !postizConn?.connected ||
+                  publishMutation.isPending
+                }
+                onClick={() => publishMutation.mutate({ channelIds: selectedChannels, caption: caption.trim(), scheduledAt })}
+              >
+                <Calendar className="w-4 h-4" />
+                Schedule
+              </Button>
+            </div>
+            <Button variant="ghost" onClick={onClose} className="w-full text-muted-foreground hover:text-white">
+              Cancel
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function Videos() {
   const [selectedVideo, setSelectedVideo] = useState<MarketingVideo | null>(null);
+  const [publishingVideo, setPublishingVideo] = useState<MarketingVideo | null>(null);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["marketing-videos"],
@@ -286,7 +500,18 @@ export default function Videos() {
         videoUrl={selectedVideo?.videoUrl ? `/api/storage${selectedVideo.videoUrl}` : ""}
         title={selectedVideo?.title}
         subtitle={selectedVideo ? `${AESTHETIC_LABELS[selectedVideo.aesthetic] ?? selectedVideo.aesthetic} · ${formatDuration(selectedVideo.durationSeconds)}` : undefined}
+        onPostToSocial={selectedVideo?.videoUrl ? () => {
+          setPublishingVideo(selectedVideo);
+          setSelectedVideo(null);
+        } : undefined}
       />
+
+      {publishingVideo && (
+        <MarketingVideoPublishModal
+          video={publishingVideo}
+          onClose={() => setPublishingVideo(null)}
+        />
+      )}
     </div>
   );
 }

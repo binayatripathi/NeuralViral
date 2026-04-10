@@ -6,8 +6,11 @@ import {
   publishedVariantsTable,
   userCalibrationTable,
   simulationsTable,
+  generatedVariantsTable,
 } from "@workspace/db";
 import { eq, and, or } from "drizzle-orm";
+
+const REPLIT_SIDECAR = "http://127.0.0.1:1106";
 
 export const postizRouter = Router();
 
@@ -251,6 +254,198 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
   } catch (err) {
     console.error("Publish error:", err);
     const msg = err instanceof Error ? err.message : "Failed to publish post";
+    res.status(500).json({ error: msg });
+  }
+});
+
+// POST /api/publish/video — publish a video to Postiz.
+//
+// Supports two modes:
+//  1. Simulation-generated video: provide `generatedVariantId` (looks up variant in DB, re-signs URL)
+//  2. Direct video URL: provide `videoUrl` directly (for marketing videos or externally-hosted content)
+//
+// In both modes, `channelIds` and `caption` are required.
+postizRouter.post("/publish/video", async (req: Request, res: Response) => {
+  if (!req.isAuthenticated()) {
+    res.status(401).json({ error: "Login required" });
+    return;
+  }
+
+  const {
+    generatedVariantId,
+    videoUrl: directVideoUrl,
+    channelIds,
+    caption,
+    scheduledAt,
+  } = req.body as {
+    generatedVariantId?: string;
+    videoUrl?: string;
+    channelIds?: string[];
+    caption?: string;
+    scheduledAt?: string;
+  };
+
+  if (!channelIds?.length || !caption) {
+    res.status(400).json({ error: "channelIds and caption are required" });
+    return;
+  }
+
+  if (!generatedVariantId && !directVideoUrl) {
+    res.status(400).json({ error: "Either generatedVariantId or videoUrl is required" });
+    return;
+  }
+
+  try {
+    let videoSignedUrl: string;
+    let simulationId: string | null = null;
+    let variantIndex = 0;
+    let predictedScore: number | null = null;
+    let predictedCtr: string | null = null;
+    let predictedShareProb: string | null = null;
+    let predictedViralityVelocity: string | null = null;
+
+    if (generatedVariantId) {
+      // Mode 1: Simulation-generated video (Veo 3 output)
+      const [variant] = await db
+        .select()
+        .from(generatedVariantsTable)
+        .where(and(
+          eq(generatedVariantsTable.id, generatedVariantId),
+          eq(generatedVariantsTable.userId, req.user!.id),
+        ));
+
+      if (!variant) {
+        res.status(404).json({ error: "Generated variant not found" });
+        return;
+      }
+
+      if (variant.status !== "ready" || !variant.videoUrl) {
+        res.status(400).json({ error: "Video is not ready yet" });
+        return;
+      }
+
+      // Always generate a fresh signed URL for the video.
+      // The stored videoUrl may be an expired signed URL, so we re-sign from the
+      // canonical object path derived from the variant ID.
+      const privateObjectDir = process.env.PRIVATE_OBJECT_DIR;
+      if (!privateObjectDir) {
+        res.status(500).json({ error: "Object storage not configured" });
+        return;
+      }
+
+      const trimmed = privateObjectDir.startsWith("/") ? privateObjectDir.slice(1) : privateObjectDir;
+      const storageParts = trimmed.split("/");
+      const bucketName = storageParts[0];
+      const dirPrefix = storageParts.slice(1).join("/");
+      const objectName = dirPrefix
+        ? `${dirPrefix}/generated-videos/${generatedVariantId}.mp4`
+        : `generated-videos/${generatedVariantId}.mp4`;
+
+      const sigResp = await fetch(`${REPLIT_SIDECAR}/object-storage/signed-object-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bucket_name: bucketName,
+          object_name: objectName,
+          method: "GET",
+          expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+
+      videoSignedUrl = variant.videoUrl;
+      if (sigResp.ok) {
+        const sigData = await sigResp.json() as { signed_url?: string };
+        if (sigData.signed_url) videoSignedUrl = sigData.signed_url;
+      }
+
+      simulationId = variant.simulationId;
+      variantIndex = variant.variantIndex;
+      predictedScore = variant.predictedScore ?? null;
+
+      // Fetch simulation for predicted metrics snapshot
+      const [sim] = await db
+        .select()
+        .from(simulationsTable)
+        .where(and(
+          eq(simulationsTable.id, variant.simulationId),
+          eq(simulationsTable.userId, req.user!.id),
+        ));
+
+      const simResult = sim?.result as Record<string, unknown> | null;
+      predictedCtr = typeof simResult?.predictedCtr === "number" ? String(simResult.predictedCtr) : null;
+      predictedShareProb = typeof simResult?.shareProbability === "number" ? String(simResult.shareProbability) : null;
+      predictedViralityVelocity = typeof simResult?.viralityVelocity === "number" ? String(simResult.viralityVelocity) : null;
+    } else {
+      // Mode 2: Direct video URL (marketing videos, externally-hosted content)
+      videoSignedUrl = directVideoUrl!;
+    }
+
+    // Get user's Postiz API key
+    const [conn] = await db
+      .select()
+      .from(postizConnectionsTable)
+      .where(eq(postizConnectionsTable.userId, req.user!.id));
+
+    if (!conn) {
+      res.status(400).json({ error: "Postiz account not connected. Connect it in Settings." });
+      return;
+    }
+
+    // Use Postiz SDK to create the post with the video URL
+    const client = makeClient(conn.apiKey);
+    const postDate = scheduledAt ? new Date(scheduledAt).toISOString() : new Date().toISOString();
+    const postType = scheduledAt ? "schedule" as const : "now" as const;
+
+    const postPayload = {
+      type: postType,
+      shortLink: false,
+      date: postDate,
+      tags: [],
+      posts: channelIds.map((channelId) => ({
+        integration: { id: channelId },
+        value: [{ content: caption, id: crypto.randomUUID(), image: [{ path: videoSignedUrl, id: crypto.randomUUID() }] }],
+        group: crypto.randomUUID(),
+        settings: { __type: "facebook" as const } as { __type: "facebook" },
+      })),
+    };
+
+    const postResult = await client.post(postPayload) as { id?: string; posts?: Array<{ id?: string }> } | unknown;
+
+    let postizPostId: string | null = null;
+    if (postResult && typeof postResult === "object") {
+      const pr = postResult as { id?: string; posts?: Array<{ id?: string }> };
+      postizPostId = pr.id ?? pr.posts?.[0]?.id ?? null;
+    }
+
+    const [published] = await db
+      .insert(publishedVariantsTable)
+      .values({
+        userId: req.user!.id,
+        simulationId: simulationId ?? "marketing-video",
+        variantIndex,
+        generatedVariantId: generatedVariantId ?? null,
+        postizPostId,
+        channelIds,
+        scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+        publishedAt: scheduledAt ? null : new Date(),
+        predictedScore,
+        predictedCtr,
+        predictedShareProbability: predictedShareProb,
+        predictedViralityVelocity,
+        status: scheduledAt ? "pending" : "published",
+      })
+      .returning();
+
+    res.json({
+      success: true,
+      publishedVariantId: published.id,
+      postizPostId,
+      scheduledAt: scheduledAt ?? null,
+    });
+  } catch (err) {
+    console.error("Publish video error:", err);
+    const msg = err instanceof Error ? err.message : "Failed to publish video";
     res.status(500).json({ error: msg });
   }
 });

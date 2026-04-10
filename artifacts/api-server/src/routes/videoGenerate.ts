@@ -1123,6 +1123,99 @@ videoGenerateRouter.post(
   },
 );
 
+// ─── GET /api/simulations/:id/generate-variants/:variantId/caption ───────────
+
+videoGenerateRouter.get(
+  "/simulations/:id/generate-variants/:variantId/caption",
+  async (req: Request, res: Response) => {
+    if (!req.isAuthenticated()) {
+      res.status(401).json({ error: "Login required" });
+      return;
+    }
+
+    const simId = String(req.params.id);
+    const variantId = String(req.params.variantId);
+
+    try {
+      // Fetch the generated variant (ownership check)
+      const [variant] = await db
+        .select()
+        .from(generatedVariantsTable)
+        .where(and(
+          eq(generatedVariantsTable.id, variantId),
+          eq(generatedVariantsTable.userId, req.user!.id),
+          eq(generatedVariantsTable.simulationId, simId),
+        ));
+
+      if (!variant) {
+        res.status(404).json({ error: "Generated variant not found" });
+        return;
+      }
+
+      // Fetch simulation for context
+      const [sim] = await db
+        .select()
+        .from(simulationsTable)
+        .where(and(
+          eq(simulationsTable.id, simId),
+          eq(simulationsTable.userId, req.user!.id),
+        ));
+
+      if (!sim || !sim.result) {
+        res.status(404).json({ error: "Simulation not found" });
+        return;
+      }
+
+      if (!openai) {
+        // Fallback caption without LLM
+        const fallback = variant.prompt.slice(0, 120).split(".")[0].trim();
+        res.json({ caption: fallback });
+        return;
+      }
+
+      const simResult = sim.result as Record<string, unknown>;
+      const contentSummary = simResult.contentSummary as Record<string, unknown> | undefined;
+      const contentVariants = simResult.contentVariants as Array<{ description: string; improvements: string[] }> | undefined;
+      const suggestion = contentVariants?.[variant.suggestionIndex];
+
+      const hookType = contentSummary?.hookType ?? "engaging hook";
+      const ctaText = contentSummary?.ctaText ?? "";
+      const topic = contentSummary?.topic ?? "";
+      const platform = contentSummary?.platform ?? "social media";
+      const description = suggestion?.description ?? variant.prompt.slice(0, 200);
+      const improvement = suggestion?.improvements?.[0] ?? "";
+
+      const systemPrompt = `You are an expert social media copywriter. Write a short, punchy caption (under 150 characters) for a social video. The caption should be platform-optimised, include relevant emojis, and end with a clear CTA. Do not use hashtags unless they are critical. Return ONLY the caption text, nothing else.`;
+
+      const userPrompt = `Product/topic: ${topic}
+Platform: ${platform}
+Video hook type: ${hookType}
+Video description: ${description}
+CTA: ${ctaText || "Learn more"}
+Key message: ${improvement}
+
+Write a punchy caption under 150 characters.`;
+
+      const completion = await openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        max_tokens: 80,
+        temperature: 0.7,
+      });
+
+      const caption = completion.choices[0]?.message?.content?.trim() ?? description.slice(0, 140);
+
+      res.json({ caption });
+    } catch (err) {
+      console.error("[VideoGenerate] Caption generation error:", err);
+      res.status(500).json({ error: "Failed to generate caption" });
+    }
+  },
+);
+
 // ─── GET /api/simulations/:id/generated-variants ──────────────────────────────
 
 videoGenerateRouter.get(

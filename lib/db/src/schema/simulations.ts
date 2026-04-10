@@ -85,6 +85,7 @@ export const publishedVariantsTable = pgTable("published_variants", {
   userId: varchar("user_id").notNull(),
   simulationId: varchar("simulation_id").notNull(),
   variantIndex: integer("variant_index").notNull(), // which contentVariants[n] was published
+  generatedVariantId: text("generated_variant_id"), // reference to generated_variants.id for video posts
   postizPostId: text("postiz_post_id"), // Postiz post ID after creation
   channelIds: jsonb("channel_ids"), // array of selected channel IDs
   scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
