@@ -43,6 +43,7 @@ model_cache = modal.Volume.from_name("neuralviral-model-cache", create_if_missin
     secrets=[modal.Secret.from_name("neuralviral-hf-token")],
     timeout=600,
     scaledown_window=60,
+    min_containers=1,
 )
 class TribeV2Service:
     @modal.enter()
@@ -234,7 +235,8 @@ def predict(body: dict) -> dict:
       content_type: str        — "image" | "video" | "audio" | "text"
 
     Returns authentic TRIBE v2 cortical activation predictions.
-    Raises HTTP 500 if model unavailable — API server falls back to LLM path.
+    Raises HTTP 500 if model unavailable — API server treats this as a hard
+    failure (Modal-only architecture, no LLM fallback).
     """
     import base64
 

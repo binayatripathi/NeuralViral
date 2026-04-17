@@ -8,3 +8,23 @@ export function createOpenAIClient(): OpenAI | null {
 }
 
 export const openai = createOpenAIClient();
+
+/**
+ * Strict JSON helper — used only by the Veo 3 prompt builder, NOT by the
+ * inference pipeline (which is Modal-only). Returns parsed JSON or throws.
+ */
+export async function callJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+  if (!openai) throw new Error("OpenAI client not configured");
+  const response = await openai.chat.completions.create({
+    model: "gpt-4o-mini",
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+    response_format: { type: "json_object" },
+    temperature: 0.7,
+    max_tokens: 1200,
+  });
+  const text = response.choices[0]?.message?.content ?? "{}";
+  return JSON.parse(text) as T;
+}

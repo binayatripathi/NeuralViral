@@ -16,13 +16,14 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Gauge } from "@/components/ui/Gauge";
-import { useGetSimulationResult, useRunAutoResearchIteration, useGetUsage } from "@/hooks/use-api-facade";
+import { useGetSimulationResult, useGetUsage } from "@/hooks/use-api-facade";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useToast } from "@/hooks/use-toast";
 import { motion, type Variants } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { VideoGeneratorPanel } from "@/components/VideoGeneratorPanel";
 
@@ -611,18 +612,14 @@ export default function Result() {
   const shareToken = typeof window !== "undefined"
     ? (new URLSearchParams(window.location.search)).get("token") ?? undefined
     : undefined;
-  const comparisonId = typeof window !== "undefined"
-    ? (new URLSearchParams(window.location.search)).get("comparisonId") ?? undefined
-    : undefined;
   const { data, isLoading, error } = useGetSimulationResult(params.id || "", shareToken ? { token: shareToken } : undefined);
   const { isAuthenticated } = useAuth();
   const { data: usageData } = useGetUsage();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
-  const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[] }> | null>(null);
+  const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number }> | null>(null);
   const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string } } | null>(null);
-  const autoResearchMutation = useRunAutoResearchIteration();
 
   const { data: generatedVariantsData } = useQuery({
     queryKey: ["generated-variants", params.id],
@@ -647,7 +644,8 @@ export default function Result() {
     enabled: !!params.id && isAuthenticated,
   });
 
-  const isPro = isAuthenticated && usageData?.tier === "pro";
+  const creditsBalance = ((usageData as unknown as { credits?: number })?.credits) ?? 0;
+  const canImprove = isAuthenticated && creditsBalance >= 2;
 
   const { data: publishedVariants, refetch: refetchPublished } = useQuery({
     queryKey: ["published-variants", params.id],
@@ -655,23 +653,30 @@ export default function Result() {
     enabled: !!params.id && isAuthenticated,
   });
 
-  const handleAutoResearchIterate = async () => {
-    if (!params.id) return;
-    try {
-      const result = await autoResearchMutation.mutateAsync({ data: { simulationId: params.id, iterations: 5 } });
-      if (result.contentVariants) {
-        setLocalVariants(result.contentVariants as typeof localVariants);
-        toast({ title: "AutoResearch complete!", description: `${result.autoResearchIterations} optimization iterations run.` });
+  // Mark-as-Winner: feeds this sim into the user's Winning Ads Fingerprint.
+  const markWinnerMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`${BASE}/api/simulations/${params.id}/mark-winner`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? "Failed");
       }
-    } catch (err: unknown) {
-      const e = err as { response?: { data?: { code?: string } } };
-      if (e?.response?.data?.code === "PRO_REQUIRED") {
-        toast({ title: "Pro plan required", description: "Upgrade to Pro to run additional AutoResearch iterations.", variant: "destructive" });
-      } else {
-        toast({ title: "AutoResearch failed", description: "Could not run optimization iterations.", variant: "destructive" });
-      }
-    }
-  };
+      return res.json();
+    },
+    onSuccess: () => {
+      toast({
+        title: "Marked as Winner",
+        description: "This ad now shapes your Winning Ads Fingerprint.",
+      });
+      queryClient.invalidateQueries({ queryKey: ["simulation-result", params.id] });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Could not mark as winner", description: err.message, variant: "destructive" });
+    },
+  });
 
   const handleShare = async () => {
     const shareToken = data?.shareToken;
@@ -706,12 +711,12 @@ export default function Result() {
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center min-h-[50vh]">
         <h2 className="text-2xl font-bold mb-4 text-white">Result Not Found</h2>
         <p className="text-muted-foreground mb-6">Could not load simulation results. It may have failed or expired.</p>
-        <Link href="/dashboard"><Button>Back to Dashboard</Button></Link>
+        <Link href="/"><Button>Back to Review</Button></Link>
       </div>
     );
   }
 
-  const res = data.result;
+  const res = data.result as Record<string, any>;
   const isHighViral = res.neuralViralityScore >= 80;
   const calibration = res.calibration as { dataPointCount: number; scoreOffset: number } | undefined;
 
@@ -728,7 +733,7 @@ export default function Result() {
     },
   };
 
-  const brainBarData = res.brainRegions.map((r) => ({
+  const brainBarData = res.brainRegions.map((r: any) => ({
     name: r.name.length > 12 ? r.name.slice(0, 11) + "…" : r.name,
     fullName: r.name,
     score: Math.round(r.score),
@@ -742,7 +747,7 @@ export default function Result() {
           variant={publisherPanel.variant}
           variantIndex={publisherPanel.variantIndex}
           simulationId={params.id ?? ""}
-          simulationResult={res as Record<string, unknown>}
+          simulationResult={res as unknown as Record<string, unknown>}
           onClose={() => setPublisherPanel(null)}
           onPublished={() => refetchPublished()}
         />
@@ -751,15 +756,9 @@ export default function Result() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
         <div className="mb-8 flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
-            {comparisonId ? (
-              <Link href={`/compare/${comparisonId}`} className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
-                <ArrowLeft className="w-4 h-4 mr-2" /> Back to Comparison
-              </Link>
-            ) : (
-              <Link href="/dashboard" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
-                <ArrowLeft className="w-4 h-4 mr-2" /> Back to Dashboard
-              </Link>
-            )}
+            <Link href="/" className="text-muted-foreground hover:text-white flex items-center text-sm font-medium transition-colors">
+              <ArrowLeft className="w-4 h-4 mr-2" /> New Review
+            </Link>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Badge variant="outline" className="border-white/20 bg-white/5 text-white capitalize">
@@ -883,8 +882,31 @@ export default function Result() {
                     )}
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="flex justify-center items-center py-8 relative z-10">
+                <CardContent className="flex flex-col justify-center items-center py-8 gap-4 relative z-10">
                   <Gauge value={res.neuralViralityScore} size={220} strokeWidth={16} />
+                  {typeof (res as unknown as { fingerprintSimilarity?: number }).fingerprintSimilarity === "number" && (
+                    <Badge className="bg-purple-500/15 text-purple-300 border-purple-400/30">
+                      Fingerprint match: {Math.round((res as unknown as { fingerprintSimilarity: number }).fingerprintSimilarity * 100)}%
+                    </Badge>
+                  )}
+                  {isAuthenticated && (
+                    (data as unknown as { isWinner?: boolean }).isWinner ? (
+                      <Badge className="bg-green-500/15 text-green-300 border-green-400/30 gap-1.5">
+                        <Award className="w-3 h-3" /> Winner
+                      </Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-yellow-400/40 text-yellow-300 hover:bg-yellow-400/10 gap-1.5"
+                        onClick={() => markWinnerMutation.mutate()}
+                        disabled={markWinnerMutation.isPending}
+                      >
+                        <Award className="w-4 h-4" />
+                        {markWinnerMutation.isPending ? "Saving…" : "Mark as Winner"}
+                      </Button>
+                    )
+                  )}
                 </CardContent>
               </Card>
             </motion.div>
@@ -962,7 +984,7 @@ export default function Result() {
                 </div>
                 <TooltipProvider delayDuration={200}>
                   <div className="mt-4 space-y-1.5">
-                    {res.brainRegions.map((r) => {
+                    {res.brainRegions.map((r: any) => {
                       const tipData = BRAIN_REGION_TOOLTIPS[r.name];
                       const isHigh = r.score >= 65;
                       return (
@@ -1031,7 +1053,7 @@ export default function Result() {
                       <Lightbulb className="w-3.5 h-3.5" /> Swarm Top Insights
                     </h5>
                     <ul className="space-y-1.5">
-                      {res.swarmTopInsights.map((insight, i) => (
+                      {res.swarmTopInsights.map((insight: any, i: number) => (
                         <li key={i} className="text-sm text-gray-300 flex items-start gap-2">
                           <span className="text-accent font-bold text-xs mt-0.5">#{i + 1}</span>
                           {insight}
@@ -1043,7 +1065,7 @@ export default function Result() {
 
                 {/* 20-agent grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                  {res.swarmPersonas.map((p, i) => {
+                  {res.swarmPersonas.map((p: any, i: number) => {
                     const actionConfig: Record<string, { label: string; color: string; Icon: React.ElementType }> = {
                       like:          { label: "Liked",         color: "text-pink-400 bg-pink-400/10 border-pink-400/20",   Icon: Heart },
                       comment:       { label: "Commented",     color: "text-blue-400 bg-blue-400/10 border-blue-400/20",   Icon: MessageCircle },
@@ -1101,7 +1123,7 @@ export default function Result() {
                       <ArrowRightCircle className="w-3.5 h-3.5 text-accent" /> Agent-to-Agent Messages
                     </h5>
                     <div className="space-y-2">
-                      {res.swarmInteractions.map((ia, i) => (
+                      {res.swarmInteractions.map((ia: any, i: number) => (
                         <div key={i} className="flex items-start gap-2 text-sm">
                           <span className="font-semibold text-white shrink-0">{ia.from}</span>
                           <span className="text-accent shrink-0">→</span>
@@ -1140,33 +1162,9 @@ export default function Result() {
                   </div>
                   {isAuthenticated && (
                     <div className="flex-shrink-0">
-                      {isPro ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="border-yellow-400/40 text-yellow-400 hover:bg-yellow-400/10"
-                          onClick={handleAutoResearchIterate}
-                          disabled={autoResearchMutation.isPending}
-                        >
-                          {autoResearchMutation.isPending ? (
-                            <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                          ) : (
-                            <RefreshCw className="w-4 h-4 mr-2" />
-                          )}
-                          Re-run Optimization
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="border-white/20 text-muted-foreground cursor-not-allowed opacity-60"
-                          disabled
-                          title="Upgrade to Pro to re-run AutoResearch iterations"
-                        >
-                          <Lock className="w-3 h-3 mr-1.5" />
-                          Pro Only
-                        </Button>
-                      )}
+                      <Badge className="bg-white/5 text-muted-foreground border-white/10 gap-1">
+                        Improvements cost 2 credits · you have {creditsBalance}
+                      </Badge>
                     </div>
                   )}
                 </div>
@@ -1174,7 +1172,7 @@ export default function Result() {
               <CardContent className="space-y-6">
                 {/* Content variant cards */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {(localVariants ?? res.contentVariants).map((variant, i) => {
+                  {(localVariants ?? res.contentVariants).map((variant: any, i: number) => {
                     const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
                     const scoreDelta = variant.scoreDelta;
                     return (
@@ -1192,7 +1190,7 @@ export default function Result() {
                         </div>
                         <h4 className="font-bold text-white mb-2 pr-24">{variant.description}</h4>
                         <ul className="space-y-2 mt-4">
-                          {variant.improvements.map((imp, j) => (
+                          {variant.improvements.map((imp: any, j: number) => (
                             <li key={j} className="flex items-start gap-2 text-sm text-muted-foreground">
                               <Sparkles className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                               <span>{imp}</span>
@@ -1206,7 +1204,7 @@ export default function Result() {
                             suggestion={variant}
                             suggestionIndex={i}
                             simulationId={params.id}
-                            isPro={isPro}
+                            creditsBalance={creditsBalance}
                             onOpenPublisher={(videoVariant) =>
                               setPublisherPanel({ variantIndex: i, variant: videoVariant })
                             }
@@ -1250,6 +1248,14 @@ export default function Result() {
                   })}
                 </div>
 
+                {/* A/B Test Launcher — pick 2 ready Veo 3 variants and run a live test */}
+                {isAuthenticated && params.id && (
+                  <AbTestLauncher
+                    simulationId={params.id}
+                    variants={generatedVariantsData?.generatedVariants ?? []}
+                  />
+                )}
+
                 {/* Suggested Personas for Next Iteration */}
                 {res.suggestedPersonas && res.suggestedPersonas.length > 0 && (
                   <div className="border border-yellow-400/20 rounded-xl p-4 bg-yellow-400/5">
@@ -1260,7 +1266,7 @@ export default function Result() {
                       Target these audience segments in your next content iteration to unlock higher conversion rates.
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      {res.suggestedPersonas.map((sp, i) => (
+                      {res.suggestedPersonas.map((sp: any, i: number) => (
                         <div key={i} className="bg-black/20 border border-white/10 rounded-lg p-3 space-y-1.5">
                           <div className="text-sm font-semibold text-white">{sp.archetype}</div>
                           <div className="text-xs text-muted-foreground leading-relaxed">{sp.why}</div>
@@ -1279,5 +1285,284 @@ export default function Result() {
         </motion.div>
       </div>
     </>
+  );
+}
+
+// ─── A/B Test Launcher ───────────────────────────────────────────────────────
+// Lets the user pick two ready Veo 3 variants and launch a real-world A/B test
+// powered by the Postiz analytics poller. After launch we poll status every 30s
+// and surface the winner verdict when the backend decides one.
+
+interface GeneratedVariantLite {
+  id: string;
+  status: string;
+  variantLabel?: string | null;
+  veo3VideoUrl?: string | null;
+}
+
+const METRIC_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "engagement_rate", label: "Engagement Rate" },
+  { value: "ctr", label: "Click-Through Rate" },
+  { value: "share_rate", label: "Share Rate" },
+  { value: "reach", label: "Reach" },
+];
+
+function AbTestLauncher({
+  simulationId,
+  variants,
+}: {
+  simulationId: string;
+  variants: GeneratedVariantLite[];
+}) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const ready = variants.filter((v) => v.status === "ready");
+  const [controlVariantId, setControlVariantId] = useState<string>("");
+  const [challengerIds, setChallengerIds] = useState<string[]>([]);
+  const [metric, setMetric] = useState<string>("engagement_rate");
+  const [thresholdPct, setThresholdPct] = useState<number>(20);
+  const [minSamples, setMinSamples] = useState<number>(100);
+  const [budgetUsd, setBudgetUsd] = useState<number>(50);
+  const [durationHours, setDurationHours] = useState<number>(72);
+  const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
+  const [createdId, setCreatedId] = useState<string | null>(null);
+
+  const { data: postizConn } = useQuery({
+    queryKey: ["postiz-connection"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/postiz/connection`, { credentials: "include" });
+      if (!r.ok) return { connected: false, channels: [] as Array<{ id: string; name: string }> };
+      return r.json() as Promise<{ connected: boolean; channels: Array<{ id: string; name: string }> }>;
+    },
+  });
+
+  function toggleChallenger(id: string) {
+    setChallengerIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+  function toggleChannel(id: string) {
+    setSelectedChannelIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`${BASE}/api/ab-tests`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          simulationId,
+          controlVariantId,
+          challengerIds,
+          metric,
+          thresholdPct,
+          minSamples,
+          budgetUsd,
+          durationHours,
+          channelIds: selectedChannelIds,
+        }),
+      });
+      const body = (await res.json()) as { abTest?: { id: string }; error?: string };
+      if (!res.ok) throw new Error(body.error ?? "Failed to launch A/B test");
+      return body.abTest!;
+    },
+    onSuccess: (test) => {
+      setCreatedId(test.id);
+      toast({ title: "A/B test launched", description: "We'll poll Postiz every 10 minutes for a winner." });
+      queryClient.invalidateQueries({ queryKey: ["ab-test", test.id] });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Launch failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const { data: status } = useQuery({
+    queryKey: ["ab-test", createdId],
+    queryFn: async () => {
+      const res = await fetch(`${BASE}/api/ab-tests/${createdId}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed");
+      return res.json() as Promise<{
+        abTest: { status: string; metric: string; thresholdPct: number };
+        decision: { winnerVariantId: string; metricA: number; metricB: number; deltaPct: number; reason: string } | null;
+      }>;
+    },
+    enabled: !!createdId,
+    refetchInterval: 30_000,
+  });
+
+  if (ready.length < 2) {
+    return (
+      <div className="border border-white/10 rounded-xl p-4 bg-white/5">
+        <h5 className="text-xs font-semibold text-muted-foreground uppercase tracking-widest flex items-center gap-1.5 mb-2">
+          <BarChart2 className="w-3.5 h-3.5" /> Run A/B Test
+        </h5>
+        <p className="text-xs text-muted-foreground">
+          Generate at least two Veo 3 variants above to launch a live A/B test on Postiz.
+        </p>
+      </div>
+    );
+  }
+
+  if (createdId && status) {
+    const winnerLabel = (() => {
+      if (!status.decision) return null;
+      const w = ready.find((v) => v.id === status.decision!.winnerVariantId);
+      return w?.variantLabel ?? "Variant";
+    })();
+    return (
+      <div className="border border-purple-400/20 rounded-xl p-4 bg-purple-500/5">
+        <h5 className="text-xs font-semibold text-purple-300 uppercase tracking-widest flex items-center gap-1.5 mb-3">
+          <BarChart2 className="w-3.5 h-3.5" /> A/B Test — {status.abTest.status}
+        </h5>
+        {status.decision ? (
+          <div className="space-y-2 text-sm">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-yellow-400" />
+              <span className="text-white font-semibold">Winner: {winnerLabel}</span>
+              <Badge className="bg-green-500/15 text-green-300 border-green-400/30">
+                +{status.decision.deltaPct.toFixed(1)}%
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">{status.decision.reason}</p>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Polling Postiz analytics — winner will appear here when the {status.abTest.metric}
+            {" "}delta exceeds {status.abTest.thresholdPct}%.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="border border-white/10 rounded-xl p-4 bg-white/5 space-y-4">
+      <h5 className="text-xs font-semibold text-muted-foreground uppercase tracking-widest flex items-center gap-1.5">
+        <BarChart2 className="w-3.5 h-3.5" /> Run A/B Test
+      </h5>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <Label className="text-xs text-muted-foreground">Control variant</Label>
+          <select
+            className="w-full mt-1 bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm text-white"
+            value={controlVariantId}
+            onChange={(e) => {
+              setControlVariantId(e.target.value);
+              setChallengerIds((prev) => prev.filter((x) => x !== e.target.value));
+            }}
+          >
+            <option value="">Select…</option>
+            {ready.map((v) => (
+              <option key={v.id} value={v.id}>{v.variantLabel ?? v.id.slice(0, 6)}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground">Challenger variants ({challengerIds.length})</Label>
+          <div className="mt-1 max-h-32 overflow-y-auto bg-black/30 border border-white/10 rounded-lg p-2 space-y-1">
+            {ready.filter((v) => v.id !== controlVariantId).map((v) => (
+              <label key={v.id} className="flex items-center gap-2 text-sm text-white cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={challengerIds.includes(v.id)}
+                  onChange={() => toggleChallenger(v.id)}
+                />
+                <span>{v.variantLabel ?? v.id.slice(0, 6)}</span>
+              </label>
+            ))}
+            {ready.filter((v) => v.id !== controlVariantId).length === 0 && (
+              <p className="text-xs text-muted-foreground">Pick a control above first.</p>
+            )}
+          </div>
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground">Winning metric</Label>
+          <select
+            className="w-full mt-1 bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm text-white"
+            value={metric}
+            onChange={(e) => setMetric(e.target.value)}
+          >
+            {METRIC_OPTIONS.map((m) => (
+              <option key={m.value} value={m.value}>{m.label}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground">Threshold (% lift)</Label>
+          <Input
+            type="number"
+            min={1}
+            max={200}
+            value={thresholdPct}
+            onChange={(e) => setThresholdPct(Math.max(1, Math.min(200, parseInt(e.target.value) || 20)))}
+            className="mt-1 bg-black/30 border-white/10 text-white"
+          />
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground">Min samples per side</Label>
+          <Input
+            type="number"
+            min={10}
+            value={minSamples}
+            onChange={(e) => setMinSamples(Math.max(10, parseInt(e.target.value) || 100))}
+            className="mt-1 bg-black/30 border-white/10 text-white"
+          />
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground">Budget (USD)</Label>
+          <Input
+            type="number"
+            min={0}
+            value={budgetUsd}
+            onChange={(e) => setBudgetUsd(Math.max(0, parseInt(e.target.value) || 0))}
+            className="mt-1 bg-black/30 border-white/10 text-white"
+          />
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground">Duration (hours)</Label>
+          <Input
+            type="number"
+            min={1}
+            max={720}
+            value={durationHours}
+            onChange={(e) => setDurationHours(Math.max(1, Math.min(720, parseInt(e.target.value) || 72)))}
+            className="mt-1 bg-black/30 border-white/10 text-white"
+          />
+        </div>
+      </div>
+
+      {postizConn?.connected && postizConn.channels.length > 0 && (
+        <div>
+          <Label className="text-xs text-muted-foreground">
+            Launch on Postiz channels ({selectedChannelIds.length} selected)
+          </Label>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {postizConn.channels.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => toggleChannel(ch.id)}
+                className={`text-xs px-3 py-1.5 rounded-full border ${
+                  selectedChannelIds.includes(ch.id)
+                    ? "bg-purple-500/30 border-purple-300 text-white"
+                    : "bg-black/20 border-white/10 text-muted-foreground"
+                }`}
+              >
+                {ch.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <Button
+        size="sm"
+        onClick={() => createMutation.mutate()}
+        disabled={!controlVariantId || challengerIds.length === 0 || createMutation.isPending}
+        className="bg-purple-600 hover:bg-purple-700 text-white gap-1.5"
+      >
+        <BarChart2 className="w-4 h-4" />
+        {createMutation.isPending ? "Launching…" : "Launch A/B Test"}
+      </Button>
+    </div>
   );
 }

@@ -457,7 +457,7 @@ postizRouter.post("/publish/:variantId/sync", async (req: Request, res: Response
     return;
   }
 
-  const { variantId } = req.params;
+  const variantId = String(req.params.variantId);
 
   try {
     const [variant] = await db
@@ -528,7 +528,7 @@ postizRouter.get("/publish/simulation/:simulationId", async (req: Request, res: 
     return;
   }
 
-  const { simulationId } = req.params;
+  const simulationId = String(req.params.simulationId);
 
   try {
     const variants = await db

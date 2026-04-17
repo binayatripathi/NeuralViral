@@ -8,8 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { VideoModal } from "@/components/VideoModal";
-import { VideoPublishModal } from "@/components/VideoPublishModal";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
@@ -39,6 +37,7 @@ interface GeneratedVariant {
   variantIndex: number;
   status: "queued" | "generating" | "ready" | "failed";
   stage?: GenerationStage;
+  queuePosition?: number;
   videoUrl?: string;
   predictedScore?: number;
   originalScore?: number;
@@ -165,7 +164,7 @@ interface VideoGeneratorPanelProps {
   suggestion: ContentVariant;
   suggestionIndex: number;
   simulationId: string;
-  isPro: boolean;
+  creditsBalance: number;
   onOpenPublisher: (variant: { description: string; score: number; improvements: string[]; videoUrl?: string }) => void;
   existingVariants?: StoredVariant[];
 }
@@ -174,10 +173,11 @@ export function VideoGeneratorPanel({
   suggestion,
   suggestionIndex,
   simulationId,
-  isPro,
+  creditsBalance,
   onOpenPublisher,
   existingVariants = [],
 }: VideoGeneratorPanelProps) {
+  const canGenerate = creditsBalance >= 2;
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -296,7 +296,17 @@ export function VideoGeneratorPanel({
     const type = event.type as string;
     const variantIndex = event.variantIndex as number | undefined;
 
-    if (type === "progress") {
+    if (type === "queued") {
+      const variantId = event.variantId as string | undefined;
+      const queuePosition = event.queuePosition as number | undefined;
+      setGeneratedVariants((prev) =>
+        prev.map((v) =>
+          v.variantIndex === variantIndex
+            ? { ...v, status: "queued", id: variantId ?? v.id, queuePosition }
+            : v
+        )
+      );
+    } else if (type === "progress") {
       const variantId = event.variantId as string | undefined;
       const stage = event.stage as GenerationStage | undefined;
       setGeneratedVariants((prev) =>
@@ -307,6 +317,7 @@ export function VideoGeneratorPanel({
                 status: "generating",
                 stage,
                 id: variantId ?? v.id,
+                queuePosition: undefined,
               }
             : v
         )
@@ -369,10 +380,10 @@ export function VideoGeneratorPanel({
           <Badge className="bg-purple-500/20 text-purple-300 border-purple-400/30 text-[10px] px-1.5 py-0">
             2 variants · ~24s each
           </Badge>
-          {!isPro && (
+          {!canGenerate && (
             <Badge className="bg-amber-500/20 text-amber-300 border-amber-400/30 text-[10px] px-1.5 py-0 flex items-center gap-1">
               <Lock className="w-2.5 h-2.5" />
-              Pro
+              2 credits
             </Badge>
           )}
         </div>
@@ -466,7 +477,13 @@ export function VideoGeneratorPanel({
                         : v.status === "generating" ? "text-yellow-400"
                         : "text-muted-foreground"
                       }`}>
-                        {v.status === "generating" && v.stage ? STAGE_LABELS[v.stage].replace("…", "") : v.status}
+                        {v.status === "generating" && v.stage
+                          ? STAGE_LABELS[v.stage].replace("…", "")
+                          : v.status === "queued" && v.queuePosition != null
+                            ? v.queuePosition === 0
+                              ? "Queued · next up"
+                              : `Queued · ${v.queuePosition} ahead`
+                            : v.status}
                       </span>
                     </div>
                     {v.status === "generating" && v.stage && <StageProgress stage={v.stage} />}
@@ -580,13 +597,19 @@ export function VideoGeneratorPanel({
                               size="sm"
                               variant="outline"
                               className="border-blue-400/40 text-blue-400 hover:bg-blue-400/10 gap-1.5 w-full"
-                              onClick={() =>
+                              onClick={() => {
                                 setPublishModal({
                                   variantId: v.id,
                                   variantLabel: variantLabel,
                                   videoUrl: v.videoUrl!,
-                                })
-                              }
+                                });
+                                onOpenPublisher({
+                                  description: variantLabel,
+                                  score: v.predictedScore ?? suggestion.score,
+                                  improvements: suggestion.improvements,
+                                  videoUrl: v.videoUrl!,
+                                });
+                              }}
                             >
                               <Send className="w-3.5 h-3.5" />
                               Post to Social
@@ -622,14 +645,16 @@ export function VideoGeneratorPanel({
             <Button
               size="sm"
               className="w-full bg-purple-600 hover:bg-purple-700 text-white gap-2"
-              disabled={!isPro}
+              disabled={!canGenerate}
               onClick={async () => {
                 if (!prompts) await loadPrompts();
                 startGeneration();
               }}
             >
               <Sparkles className="w-4 h-4" />
-              {isPro ? "Generate 2 Videos (~24s each)" : "Upgrade to Pro to Generate"}
+              {canGenerate
+                ? `Generate 2 Videos · 2 credits (you have ${creditsBalance})`
+                : `Need 2 credits — you have ${creditsBalance}`}
             </Button>
           )}
 
@@ -650,29 +675,18 @@ export function VideoGeneratorPanel({
         </div>
       )}
 
-      <VideoModal
-        isOpen={modalVideo !== null}
-        onClose={() => setModalVideo(null)}
-        videoUrl={modalVideo?.url ?? ""}
-        title={modalVideo?.title}
-        subtitle={modalVideo?.subtitle}
-      />
-
-      {publishModal && (
-        <VideoPublishModal
-          isOpen={publishModal !== null}
-          onClose={() => setPublishModal(null)}
-          simulationId={simulationId}
-          variantId={publishModal.variantId}
-          variantLabel={publishModal.variantLabel}
-          videoUrl={publishModal.videoUrl}
-          onPublished={(postizPostId, scheduledAt, publishedVariantId) => {
-            setPublishedVariants((prev) => ({
-              ...prev,
-              [publishModal.variantId]: { postizPostId, scheduledAt, publishedVariantId },
-            }));
-          }}
-        />
+      {modalVideo && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setModalVideo(null)}
+        >
+          <div className="max-w-4xl w-full" onClick={(e) => e.stopPropagation()}>
+            <video src={modalVideo.url} controls autoPlay className="w-full rounded-xl" />
+            {modalVideo.title && (
+              <p className="text-white text-sm mt-3 font-medium">{modalVideo.title}</p>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

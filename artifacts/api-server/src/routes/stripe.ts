@@ -56,49 +56,14 @@ const ALLOWED_PRICE_IDS = new Set(
   ].filter(Boolean) as string[],
 );
 
+// Legacy subscription checkout — disabled. NeuralViral now sells per-Improve
+// credit packs; reviews are free. New users must use POST /api/credits/checkout.
+// Existing Pro subscribers keep their billing via the customer portal below.
 stripeRouter.post("/checkout", async (req: Request, res: Response) => {
-  if (!req.isAuthenticated()) {
-    res.status(401).json({ error: "Unauthorized" });
-    return;
-  }
-
-  try {
-    const { priceId } = req.body as { priceId: string };
-
-    if (!priceId || typeof priceId !== "string") {
-      res.status(400).json({ error: "priceId is required." });
-      return;
-    }
-
-    // Validate against the server-side allowlist when it is configured.
-    // If neither env var is set (local dev / first run), skip allowlist check
-    // so the platform can still configure prices without redeploying.
-    if (ALLOWED_PRICE_IDS.size > 0 && !ALLOWED_PRICE_IDS.has(priceId)) {
-      res.status(403).json({ error: "Price not available for purchase." });
-      return;
-    }
-
-    const stripe = await getUncachableStripeClient();
-
-    const protocol = req.headers["x-forwarded-proto"] || "https";
-    const host = req.headers.host;
-    const baseUrl = `${protocol}://${host}`;
-
-    const session = await stripe.checkout.sessions.create({
-      mode: "subscription",
-      payment_method_types: ["card"],
-      line_items: [{ price: priceId, quantity: 1 }],
-      success_url: `${baseUrl}/?checkout=success`,
-      cancel_url: `${baseUrl}/?checkout=cancel`,
-      client_reference_id: req.user.id,
-      customer_email: req.user.email ?? undefined,
-    });
-
-    res.json({ url: session.url ?? null });
-  } catch (err) {
-    console.error("Checkout error:", err);
-    res.status(500).json({ error: "Failed to create checkout session" });
-  }
+  res.status(410).json({
+    error: "Subscription checkout has been retired. Buy improvement credits via /api/credits/checkout.",
+    code: "SUBSCRIPTION_CHECKOUT_RETIRED",
+  });
 });
 
 // Get user subscription

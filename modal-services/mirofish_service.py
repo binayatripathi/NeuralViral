@@ -37,6 +37,7 @@ model_cache = modal.Volume.from_name("neuralviral-model-cache", create_if_missin
     volumes={"/cache": model_cache},
     timeout=300,
     scaledown_window=60,
+    min_containers=1,
 )
 class MiroFishService:
     @modal.enter()

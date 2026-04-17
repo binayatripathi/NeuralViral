@@ -6,8 +6,8 @@ import {
   usersTable,
 } from "@workspace/db";
 import { eq, and, inArray, sql } from "drizzle-orm";
-import { callJson } from "../lib/ai-virality-analysis";
-import { openai } from "../lib/ai-client";
+import { callJson, openai } from "../lib/ai-client";
+import { debitCredits, creditCredits } from "./credits";
 import { objectStorageClient } from "../lib/objectStorage";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -447,11 +447,6 @@ interface Veo3OperationResponse {
   };
 }
 
-// Sample video URL used in simulation mode (no Veo 3 API key).
-// This is a publicly accessible short MP4 that browsers can play back.
-const SIMULATION_VIDEO_URL = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4";
-const SIMULATION_DURATION_SECONDS = 19;
-
 // ─── Global Veo3 Concurrency Semaphore ────────────────────────────────────────
 // Limits simultaneous Veo3 API calls across all users to prevent quota bursts.
 // Max 2 concurrent calls; excess calls queue and wait rather than failing.
@@ -485,7 +480,8 @@ function veo3SemaphoreRelease(): void {
  * Generates a single Veo 3 video clip and returns its raw buffer.
  * @param prompt - The Veo 3 prompt for this scene.
  * @param clipDurationSeconds - Target duration for the clip. Veo3 API requires 4-8s; use 8 for best results.
- * In simulation mode (no API key), callers should use simulateMultiSceneVariant() instead.
+ * Hard-fails when no API key is configured — callers must check up front
+ * and refund credits before invoking this function (see /api/videos/generate).
  */
 async function generateVeo3Clip(
   prompt: string,
@@ -494,9 +490,10 @@ async function generateVeo3Clip(
   const apiKey = process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY;
 
   if (!apiKey) {
-    // Should not be called in simulation mode — callers use simulateMultiSceneVariant()
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    return { buffer: null, error: "Simulation mode: use simulateMultiSceneVariant instead" };
+    return {
+      buffer: null,
+      error: "Veo 3 unavailable — server is missing GOOGLE_AI_STUDIO_API_KEY / VEO3_API_KEY.",
+    };
   }
 
   // Per-attempt inner function — acquires and releases the semaphore for each attempt.
@@ -771,14 +768,15 @@ videoGenerateRouter.post(
       prompts?: string[];
     };
 
-    // Check Pro tier
-    const [user] = await db
-      .select({ tier: usersTable.tier })
-      .from(usersTable)
-      .where(eq(usersTable.id, req.user!.id));
-
-    if (!user || user.tier !== "pro") {
-      res.status(403).json({ error: "Pro plan required to generate videos", code: "PRO_REQUIRED" });
+    // Charge 2 improvement credits (one per Veo3 variant). Atomic debit:
+    // returns null if balance is insufficient, in which case nothing is charged.
+    const newBalance = await debitCredits(req.user!.id, 2);
+    if (newBalance === null) {
+      res.status(402).json({
+        error:
+          "Not enough improvement credits. Each Veo3 variant costs 1 credit (2 generated per Improve action).",
+        code: "INSUFFICIENT_CREDITS",
+      });
       return;
     }
 
@@ -880,6 +878,8 @@ videoGenerateRouter.post(
         }
       });
     } catch (txErr) {
+      // Refund the credits we debited above — generation never started.
+      await creditCredits(req.user!.id, 2);
       const msg = txErr instanceof Error ? txErr.message : String(txErr);
       if (msg === "SIM_NOT_FOUND") {
         res.status(404).json({ error: "Simulation not found" });
@@ -893,6 +893,8 @@ videoGenerateRouter.post(
     }
 
     if (lockBlocked) {
+      // Refund — we never queued any rows.
+      await creditCredits(req.user!.id, 2);
       res.status(409).json({
         error: "A video generation is already in progress — please wait for it to finish",
         code: "GENERATION_IN_PROGRESS",
@@ -973,7 +975,51 @@ videoGenerateRouter.post(
 
       sendEvent({ type: "started", variantIds: insertedIds });
 
+      // Surface current Veo3 semaphore queue position so the UI can show
+      // "Queued (3rd in line)" instead of a generic spinner.
+      const veo3QueuePosition = veo3Queue.length;
+      const veo3Active = veo3ActiveCount;
+      for (let qi = 0; qi < insertedIds.length; qi++) {
+        sendEvent({
+          type: "queued",
+          variantIndex: qi,
+          variantId: insertedIds[qi],
+          queuePosition: veo3QueuePosition + qi,
+          activeCount: veo3Active,
+          maxConcurrent: VEO3_MAX_CONCURRENT,
+        });
+      }
+
       const hasApiKey = !!(process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY);
+      if (!hasApiKey) {
+        // Service is misconfigured — refund the 2 credits we debited above and
+        // fail every queued variant with an explicit error so the user is not
+        // billed for a non-serviceable request.
+        try {
+          await creditCredits(req.user!.id, 2);
+        } catch (refundErr) {
+          console.error("[VideoGenerate] Refund-on-no-veo-key failed:", refundErr);
+        }
+        for (let i = 0; i < insertedIds.length; i++) {
+          const variantId = insertedIds[i];
+          const errMsg = "Veo 3 unavailable — server is missing GOOGLE_AI_STUDIO_API_KEY / VEO3_API_KEY. Credits refunded.";
+          await db
+            .update(generatedVariantsTable)
+            .set({ status: "failed", errorMessage: errMsg })
+            .where(eq(generatedVariantsTable.id, variantId));
+          sendEvent({
+            type: "variant_failed",
+            variantIndex: i,
+            status: "failed",
+            variantId,
+            errorMessage: errMsg,
+            stage: "failed",
+          });
+        }
+        sendEvent({ type: "done" });
+        res.end();
+        return;
+      }
 
       // Generate each variant sequentially — 3 scenes per variant
       for (let i = 0; i < 2; i++) {
@@ -992,29 +1038,8 @@ videoGenerateRouter.post(
           let videoUrl: string;
           let durationSeconds: number;
 
-          if (!hasApiKey) {
-            // ── Simulation mode ───────────────────────────────────────────────
-            // Emit per-stage progress events to exercise frontend UI, then use
-            // a known-good public sample URL instead of stitching stub clips.
-            console.log(`[VideoGenerate] Variant ${i}: simulation mode — emitting per-stage progress`);
-
-            await new Promise((r) => setTimeout(r, 800 + Math.random() * 400));
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
-
-            await new Promise((r) => setTimeout(r, 900 + Math.random() * 400));
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "core" });
-
-            await new Promise((r) => setTimeout(r, 900 + Math.random() * 400));
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "cta" });
-
-            await new Promise((r) => setTimeout(r, 500 + Math.random() * 300));
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "stitching" });
-            await new Promise((r) => setTimeout(r, 400));
-
-            videoUrl = SIMULATION_VIDEO_URL;
-            durationSeconds = SIMULATION_DURATION_SECONDS;
-          } else {
-            // ── Real Veo 3 generation mode ────────────────────────────────────
+          {
+            // ── Real Veo 3 generation mode (only mode supported) ──────────────
             // Scene 1: Hook (8s)
             console.log(`[VideoGenerate] Variant ${i}: generating hook scene`);
             sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
@@ -1075,7 +1100,7 @@ videoGenerateRouter.post(
             .where(eq(generatedVariantsTable.id, variantId));
 
           sendEvent({
-            type: "progress",
+            type: "variant_ready",
             variantIndex: i,
             status: "ready",
             variantId,
@@ -1092,7 +1117,7 @@ videoGenerateRouter.post(
             .update(generatedVariantsTable)
             .set({ status: "failed", errorMessage: errMsg })
             .where(eq(generatedVariantsTable.id, variantId));
-          sendEvent({ type: "progress", variantIndex: i, status: "failed", variantId, error: errMsg, stage: "failed" });
+          sendEvent({ type: "variant_failed", variantIndex: i, status: "failed", variantId, errorMessage: errMsg, stage: "failed" });
         }
       }
 

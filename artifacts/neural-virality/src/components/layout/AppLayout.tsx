@@ -1,7 +1,7 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
-import { Brain, Activity, Settings, LogOut, Sparkles, CreditCard, Film } from "lucide-react";
+import { Settings, LogOut, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
@@ -11,15 +11,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, login, logout, isLoading } = useAuth();
   const [location] = useLocation();
 
-  const navLinks = isAuthenticated ? [
-    { href: "/dashboard", label: "Dashboard", icon: Activity },
-    { href: "/simulate", label: "Simulate", icon: Sparkles },
-    { href: "/videos", label: "Videos", icon: Film },
-    { href: "/settings", label: "Settings", icon: Settings },
-  ] : [
-    { href: "/videos", label: "Videos", icon: Film },
-    { href: "/pricing", label: "Pricing", icon: CreditCard },
-  ];
+  const navLinks = isAuthenticated
+    ? [
+        { href: "/", label: "Review", icon: Sparkles },
+        { href: "/settings", label: "Settings", icon: Settings },
+      ]
+    : [];
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col font-sans selection:bg-primary/30">
@@ -33,16 +30,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-6">
               <div className="hidden md:flex items-center gap-1">
                 {navLinks.map((link) => {
-                  const isActive = location === link.href || location.startsWith(`${link.href}/`);
+                  const isActive =
+                    location === link.href || location.startsWith(`${link.href}/`);
                   return (
                     <Link
                       key={link.href}
                       href={link.href}
                       className={cn(
                         "flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200",
-                        isActive 
-                          ? "bg-white/10 text-white shadow-[inset_0_1px_0_0_rgba(255,255,255,0.1)]" 
-                          : "text-muted-foreground hover:text-white hover:bg-white/5"
+                        isActive
+                          ? "bg-white/10 text-white shadow-[inset_0_1px_0_0_rgba(255,255,255,0.1)]"
+                          : "text-muted-foreground hover:text-white hover:bg-white/5",
                       )}
                     >
                       <link.icon className="w-4 h-4" />
@@ -53,27 +51,38 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               </div>
 
               <div className="flex items-center gap-3 border-l border-white/10 pl-6 ml-2">
-                {!isLoading && (
-                  isAuthenticated ? (
+                {!isLoading &&
+                  (isAuthenticated ? (
                     <div className="flex items-center gap-3">
                       <div className="flex items-center gap-2">
                         {user?.profileImageUrl && (
-                          <img src={user.profileImageUrl} alt="Avatar" className="w-8 h-8 rounded-full border border-white/20" />
+                          <img
+                            src={user.profileImageUrl}
+                            alt="Avatar"
+                            className="w-8 h-8 rounded-full border border-white/20"
+                          />
                         )}
                         <span className="text-sm font-medium hidden sm:block">
-                          {user?.firstName || user?.email?.split('@')[0] || 'User'}
+                          {user?.firstName || user?.email?.split("@")[0] || "User"}
                         </span>
                       </div>
-                      <Button variant="ghost" size="icon" onClick={logout} className="text-muted-foreground hover:text-destructive">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={logout}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
                         <LogOut className="w-4 h-4" />
                       </Button>
                     </div>
                   ) : (
-                    <Button onClick={login} className="bg-white text-black hover:bg-gray-200 rounded-full font-semibold px-6 shadow-lg shadow-white/10">
+                    <Button
+                      onClick={login}
+                      className="bg-white text-black hover:bg-gray-200 rounded-full font-semibold px-6 shadow-lg shadow-white/10"
+                    >
                       Sign In
                     </Button>
-                  )
-                )}
+                  ))}
               </div>
             </div>
           </div>
