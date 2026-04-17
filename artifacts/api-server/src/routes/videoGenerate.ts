@@ -1018,20 +1018,27 @@ videoGenerateRouter.post(
 
       // Surface current Veo3 semaphore queue position so the UI can show
       // "Queued · position N of M" instead of a generic spinner.
-      // Variants generate sequentially within this job, so variant i waits for
-      // (i) prior intra-job variants plus the global queue ahead of us.
+      // Both variants run in parallel and each tries to acquire its own slot
+      // immediately; the semaphore's onQueueUpdate callback (wired into
+      // runSceneWithProgress below) emits accurate per-variant queue positions
+      // whenever a variant actually has to wait. We still emit a baseline
+      // "queued" event per variant up front so the UI shows queued state
+      // before any scene starts.
       {
         const snap = veo3QueueSnapshot();
-        const baseQueueLen = snap.queueLength;
+        // Free slots that exist right now (before either variant acquires).
+        // Variants that fit into a free slot will skip the queue entirely;
+        // variants beyond that count are reported with sequential queue
+        // positions ahead of any pre-existing waiters.
+        const freeSlots = Math.max(0, snap.maxConcurrent - snap.activeCount);
         for (let qi = 0; qi < insertedIds.length; qi++) {
-          const position = baseQueueLen + qi + 1;
-          const queueLength = baseQueueLen + insertedIds.length;
+          const overflow = Math.max(0, qi + 1 - freeSlots);
           sendEvent({
             type: "queued",
             variantIndex: qi,
             variantId: insertedIds[qi],
-            queuePosition: position,
-            queueLength,
+            queuePosition: snap.queueLength + overflow,
+            queueLength: snap.queueLength + Math.max(0, insertedIds.length - freeSlots),
             activeCount: snap.activeCount,
             maxConcurrent: snap.maxConcurrent,
           });
@@ -1069,11 +1076,15 @@ videoGenerateRouter.post(
         return;
       }
 
-      // Generate each variant sequentially — 3 scenes per variant
-      for (let i = 0; i < 2; i++) {
+      // Generate variants in parallel — each variant still runs its 3 scenes
+      // sequentially internally, but the two variants race for the global
+      // Veo3 semaphore slots (max 2 concurrent). On a quiet queue this roughly
+      // halves perceived wait time. Promise.allSettled ensures one variant's
+      // failure does not abort the other.
+      const runVariant = async (i: number) => {
         const variantId = insertedIds[i];
         const sceneSet = sceneSets[i];
-        if (!sceneSet) continue;
+        if (!sceneSet) return;
 
         // Per-stage helper that surfaces semaphore queue position while waiting
         // and flips the variant to "generating" only when the slot is acquired.
@@ -1193,7 +1204,9 @@ videoGenerateRouter.post(
             .where(eq(generatedVariantsTable.id, variantId));
           sendEvent({ type: "variant_failed", variantIndex: i, status: "failed", variantId, errorMessage: errMsg, stage: "failed" });
         }
-      }
+      };
+
+      await Promise.allSettled(insertedIds.map((_, i) => runVariant(i)));
 
       sendEvent({ type: "done" });
       res.end();
