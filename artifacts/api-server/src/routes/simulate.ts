@@ -19,6 +19,7 @@ import {
   isSupportedSocialVideoUrl,
   resolveSocialVideoUrl,
 } from "../lib/socialVideoExtractor";
+import { getCachedVideoBase64, setCachedVideoBase64 } from "../lib/videoBytesCache";
 import { computeFingerprintSimilarity, getUserFingerprint } from "../lib/fingerprint";
 
 export const simulateRouter = Router();
@@ -525,11 +526,18 @@ async function prefetchUrlAsBase64(url: string | null, contentType: string): Pro
   // yt-dlp first. Failures here MUST throw so the simulation surfaces a clear
   // error to the UI instead of silently falling back to page scraping.
   if (contentType === "video" && isSupportedSocialVideoUrl(url)) {
+    // Short-lived cache: if a user re-runs a review on the same link within
+    // the TTL, reuse the previously fetched bytes instead of shelling out to
+    // yt-dlp + redownloading up to 100MB.
+    const cached = getCachedVideoBase64(url);
+    if (cached) return cached;
+
     const resolved = await resolveSocialVideoUrl(url);
+    let base64: string;
     if (resolved.kind === "directUrl") {
       // Stream from the SSRF-validated direct CDN URL with the standard cap.
       try {
-        return await streamUrlToBase64(resolved.mediaUrl, MAX_MEDIA_BYTES, 60_000);
+        base64 = await streamUrlToBase64(resolved.mediaUrl, MAX_MEDIA_BYTES, 60_000);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("100MB")) throw err;
@@ -537,9 +545,12 @@ async function prefetchUrlAsBase64(url: string | null, contentType: string): Pro
           `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
         );
       }
+    } else {
+      // Adaptive fallback: bytes were already downloaded+merged into memory.
+      base64 = resolved.bytes.toString("base64");
     }
-    // Adaptive fallback: bytes were already downloaded+merged into memory.
-    return resolved.bytes.toString("base64");
+    setCachedVideoBase64(url, base64);
+    return base64;
   }
 
   // Direct media URL (image, audio, or non-social video host) — stream as before.
