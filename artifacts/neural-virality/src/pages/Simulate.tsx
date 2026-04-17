@@ -3,7 +3,7 @@ import { useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useDropzone } from "react-dropzone";
 import { motion, AnimatePresence } from "framer-motion";
-import { UploadCloud, Link as LinkIcon, ArrowRight, CheckCircle2, Zap, Brain, Cpu, AlertTriangle, RefreshCw, FileUp, Pencil } from "lucide-react";
+import { UploadCloud, Link as LinkIcon, ArrowRight, CheckCircle2, Zap, Brain, Cpu, AlertTriangle, RefreshCw, FileUp, Pencil, FileWarning } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -70,11 +70,13 @@ export default function Simulate() {
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
 
-  const [step, setStep] = useState<"input" | "uploading" | "simulating" | "videoLinkError">("input");
+  const [step, setStep] = useState<"input" | "uploading" | "simulating" | "videoLinkError" | "fileError">("input");
   const [simulationId, setSimulationId] = useState<string | null>(null);
   const [sseStatus, setSseStatus] = useState<SseEvent>({});
   const [videoLinkError, setVideoLinkError] = useState<{ message: string; attemptedUrl: string } | null>(null);
+  const [fileError, setFileError] = useState<{ message: string; fileName: string; fileSize: number } | null>(null);
   const videoUrlAttemptRef = useRef<string | null>(null);
+  const fileAttemptRef = useRef<{ name: string; size: number } | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -99,9 +101,13 @@ export default function Simulate() {
           pollRef.current = null;
           const errMsg = data.error ?? "An unknown error occurred";
           const attempted = videoUrlAttemptRef.current;
+          const fileAttempt = fileAttemptRef.current;
           if (attempted && isVideoFetchErrorMessage(errMsg)) {
             setStep("videoLinkError");
             setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
+          } else if (fileAttempt) {
+            setStep("fileError");
+            setFileError({ message: errMsg, fileName: fileAttempt.name, fileSize: fileAttempt.size });
           } else {
             setStep("input");
             toast({
@@ -134,9 +140,13 @@ export default function Simulate() {
         if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
         const errMsg = data.error ?? "An unknown error occurred";
         const attempted = videoUrlAttemptRef.current;
+        const fileAttempt = fileAttemptRef.current;
         if (attempted && isVideoFetchErrorMessage(errMsg)) {
           setStep("videoLinkError");
           setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
+        } else if (fileAttempt) {
+          setStep("fileError");
+          setFileError({ message: errMsg, fileName: fileAttempt.name, fileSize: fileAttempt.size });
         } else {
           setStep("input");
           toast({
@@ -183,11 +193,14 @@ export default function Simulate() {
 
     setStep("uploading");
     setVideoLinkError(null);
+    setFileError(null);
 
     const isVideoUrlAttempt =
       inputType === "url" && detectUrlContentType(url) === UploadContentBodyContentType.video;
     const attemptedUrl = url;
     videoUrlAttemptRef.current = isVideoUrlAttempt ? attemptedUrl : null;
+    fileAttemptRef.current =
+      inputType === "file" && file ? { name: file.name, size: file.size } : null;
 
     try {
       let uploadId = "";
@@ -209,6 +222,9 @@ export default function Simulate() {
       if (isVideoUrlAttempt && isVideoFetchErrorMessage(message)) {
         setStep("videoLinkError");
         setVideoLinkError({ message, attemptedUrl });
+      } else if (inputType === "file" && file) {
+        setStep("fileError");
+        setFileError({ message, fileName: file.name, fileSize: file.size });
       } else {
         setStep("input");
         toast({ title: "Error", description: message, variant: "destructive" });
@@ -225,6 +241,19 @@ export default function Simulate() {
   const handleSwitchToFile = () => {
     setVideoLinkError(null);
     setInputType("file");
+    setStep("input");
+  };
+
+  const handlePickDifferentFile = () => {
+    setFileError(null);
+    setFile(null);
+    setInputType("file");
+    setStep("input");
+  };
+
+  const handleSwitchToLink = () => {
+    setFileError(null);
+    setInputType("url");
     setStep("input");
   };
 
@@ -458,6 +487,73 @@ export default function Simulate() {
                     )}
                   </div>
                 )}
+              </div>
+            </motion.div>
+          )}
+
+          {step === "fileError" && fileError && (
+            <motion.div
+              key="file-error"
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="p-8 sm:p-12"
+            >
+              <div className="max-w-xl mx-auto text-center">
+                <div className="w-16 h-16 mx-auto mb-6 rounded-full bg-destructive/10 border border-destructive/30 flex items-center justify-center">
+                  <FileWarning className="w-8 h-8 text-destructive" />
+                </div>
+                <h2 className="text-2xl font-bold text-white mb-3">
+                  We couldn't process that file
+                </h2>
+                <p className="text-muted-foreground mb-6">{fileError.message}</p>
+
+                <div className="bg-black/30 border border-white/10 rounded-xl p-4 mb-6 text-left">
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground mb-1">
+                    File you uploaded
+                  </p>
+                  <p className="text-sm text-white/90 break-all font-mono">
+                    {fileError.fileName}{" "}
+                    <span className="text-muted-foreground/70">
+                      ({(fileError.fileSize / 1024 / 1024).toFixed(2)} MB)
+                    </span>
+                  </p>
+                </div>
+
+                <div className="bg-white/5 border border-white/10 rounded-xl p-5 mb-8 text-left">
+                  <p className="text-sm font-medium text-white mb-2">A few things to try:</p>
+                  <ul className="text-sm text-muted-foreground space-y-1.5 list-disc list-inside">
+                    <li>Trim the clip or export a smaller MP4/MOV (under 100MB).</li>
+                    <li>Re-encode in a common codec (H.264 video, AAC audio).</li>
+                    <li>Or paste a public link to the same content instead.</li>
+                  </ul>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                  <Button
+                    size="lg"
+                    onClick={handleStart}
+                    className="h-12 px-6 rounded-xl bg-gradient-to-r from-primary to-accent hover:from-primary/90 hover:to-accent/90 text-white border-0"
+                  >
+                    <RefreshCw className="mr-2 w-4 h-4" /> Try again
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="secondary"
+                    onClick={handlePickDifferentFile}
+                    className="h-12 px-6 rounded-xl"
+                  >
+                    <FileUp className="mr-2 w-4 h-4" /> Choose a different file
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="ghost"
+                    onClick={handleSwitchToLink}
+                    className="h-12 px-6 rounded-xl text-white hover:bg-white/10"
+                  >
+                    <LinkIcon className="mr-2 w-4 h-4" /> Paste a link instead
+                  </Button>
+                </div>
               </div>
             </motion.div>
           )}
