@@ -14,6 +14,11 @@ import path from "path";
 import fs from "fs";
 import { validatePublicUrl } from "../lib/urlValidator";
 import { scrapeBusinessContext } from "../lib/urlScraper";
+import {
+  SOCIAL_VIDEO_MAX_BYTES,
+  isSupportedSocialVideoUrl,
+  resolveSocialVideoUrl,
+} from "../lib/socialVideoExtractor";
 import { computeFingerprintSimilarity, getUserFingerprint } from "../lib/fingerprint";
 
 export const simulateRouter = Router();
@@ -472,39 +477,81 @@ async function readFileAsBase64(filePath: string): Promise<string | null> {
   }
 }
 
+const MAX_MEDIA_BYTES = SOCIAL_VIDEO_MAX_BYTES;
+
+async function streamUrlToBase64(url: string, maxBytes: number, timeoutMs: number): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`Upstream returned HTTP ${resp.status}.`);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const reader = resp.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        throw new Error(
+          `Video exceeds the ${Math.round(maxBytes / (1024 * 1024))}MB cap — please trim or use a shorter clip.`,
+        );
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks).toString("base64");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function prefetchUrlAsBase64(url: string | null, contentType: string): Promise<string | null> {
   if (!url) return null;
-  try {
-    if (contentType === "text") {
+
+  if (contentType === "text") {
+    try {
       const { scrapeBusinessContext: scrape } = await import("../lib/urlScraper");
       const ctx = await scrape(url);
       const text = ctx.businessSummary || ctx.bodyTextSnippet || url;
       return Buffer.from(text, "utf8").toString("base64");
+    } catch {
+      return null;
     }
-    const MAX_BYTES = 50 * 1024 * 1024;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
-    try {
-      const resp = await fetch(url, { signal: controller.signal });
-      if (!resp.ok || !resp.body) return null;
-      const chunks: Buffer[] = [];
-      let total = 0;
-      const reader = resp.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.length;
-        if (total > MAX_BYTES) {
-          chunks.push(Buffer.from(value));
-          break;
-        }
-        chunks.push(Buffer.from(value));
+  }
+
+  // Video links from social platforms aren't direct media — resolve them via
+  // yt-dlp first. Failures here MUST throw so the simulation surfaces a clear
+  // error to the UI instead of silently falling back to page scraping.
+  if (contentType === "video" && isSupportedSocialVideoUrl(url)) {
+    const resolved = await resolveSocialVideoUrl(url);
+    if (resolved.kind === "directUrl") {
+      // Stream from the SSRF-validated direct CDN URL with the standard cap.
+      try {
+        return await streamUrlToBase64(resolved.mediaUrl, MAX_MEDIA_BYTES, 60_000);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("100MB")) throw err;
+        throw new Error(
+          `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
+        );
       }
-      return Buffer.concat(chunks).toString("base64");
-    } finally {
-      clearTimeout(timer);
     }
-  } catch {
+    // Adaptive fallback: bytes were already downloaded+merged into memory.
+    return resolved.bytes.toString("base64");
+  }
+
+  // Direct media URL (image, audio, or non-social video host) — stream as before.
+  try {
+    return await streamUrlToBase64(url, MAX_MEDIA_BYTES, 30_000);
+  } catch (err) {
+    if (contentType === "video") {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
+      );
+    }
     return null;
   }
 }

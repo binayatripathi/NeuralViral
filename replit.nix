@@ -1,5 +1,7 @@
 {pkgs}: {
   deps = [
+    pkgs.ffmpeg
+    pkgs.yt-dlp
     pkgs.chromium
     pkgs.alsa-lib
     pkgs.mesa

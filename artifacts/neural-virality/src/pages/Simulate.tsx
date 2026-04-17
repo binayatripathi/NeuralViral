@@ -17,7 +17,11 @@ const BASE = (import.meta.env.BASE_URL as string)?.replace(/\/$/, "") ?? "";
 
 function detectUrlContentType(url: string): UploadContentBodyContentType {
   const lower = url.toLowerCase();
-  if (/tiktok\.com|youtube\.com|youtu\.be|vimeo\.com|instagram\.com\/reel|twitter\.com\/.*\/video/.test(lower)) {
+  if (
+    /tiktok\.com|youtube\.com|youtu\.be|vimeo\.com|instagram\.com\/reel|twitter\.com\/.*\/video|x\.com\/.*\/video|facebook\.com\/.*\/videos\/|facebook\.com\/reel\/|fb\.watch\//.test(
+      lower,
+    )
+  ) {
     return UploadContentBodyContentType.video;
   }
   if (/\.(mp4|mov|avi|webm|mkv)(\?|$)/.test(lower)) return UploadContentBodyContentType.video;
