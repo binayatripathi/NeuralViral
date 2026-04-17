@@ -78,6 +78,73 @@ The following pages, components, schema tables, and routes have been removed in 
 
 Legacy URL paths (`/dashboard`, `/pricing`, `/videos`, `/compare/:id`) redirect to the new single flow.
 
+## Production deployment
+
+The app deploys to **Replit Autoscale** (`.replit` → `deploymentTarget = "autoscale"`).
+Autoscale spins instances up and down at will, so the app must be stateless across
+processes. Three guarantees that keep it safe:
+
+1. **OAuth state is stateless** — `lib/auth.ts` signs the PKCE verifier + nonce + returnTo
+   into the `state` parameter using HMAC-SHA256. The callback verifies the signature so
+   any instance can complete the login.
+2. **Background pollers use Postgres advisory locks** — `pollPublishedPosts` (15-min)
+   and `pollAbTestDecisions` (10-min) wrap their tick body in
+   `pg_try_advisory_lock(...)` via `lib/advisoryLock.ts`. Only one instance per tick
+   actually runs the work; the others skip immediately.
+3. **Uploads go straight to object storage** — `multer.memoryStorage()` buffers the
+   request body, `simulate.ts → uploadBufferToStorage` streams it to the private
+   bucket, and the storage path is stored on `uploads.file_path`. The simulation
+   pipeline reads from object storage on whichever instance picks up the work.
+
+### Rate limiting
+
+Cross-instance limits are enforced by the `rate_limit_events` Postgres table
+(`middlewares/rateLimit.ts`).
+
+| Endpoint | Free | Pro |
+|----------|------|-----|
+| `POST /api/simulate` | 5/min, 50/day | 20/min, 500/day |
+| `POST /api/simulations/:id/generate-variants` | 2/min, 20/day | 10/min, 200/day |
+
+Exceeding a limit returns `HTTP 429` with a `Retry-After` header.
+
+### Required production environment variables
+
+Set these in **Deployments → Secrets** before clicking Publish.
+
+| Variable | Description |
+|----------|-------------|
+| `DATABASE_URL` | Postgres connection string (auto-set by Replit Postgres). |
+| `REPL_ID` | OIDC client ID for Replit Auth. |
+| `STATE_SIGNING_SECRET` | Random 32+ byte secret used to HMAC-sign OAuth state. Falls back to `SESSION_SECRET` then `REPL_ID` — set explicitly in production. |
+| `SESSION_SECRET` | Optional second secret used for session signing. |
+| `ISSUER_URL` | OIDC issuer (defaults to `https://replit.com/oidc`). |
+| `PRODUCTION_ORIGIN` | The frontend origin allowed by CORS (e.g. `https://neuralviral.replit.app`). |
+| `AI_INTEGRATIONS_OPENAI_API_KEY` | OpenAI proxy key for prompt building & re-scoring. |
+| `GOOGLE_AI_STUDIO_API_KEY` | Google AI key used for Veo3 video generation. |
+| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | Modal Labs auth token for the GPU Modal endpoints. |
+| `TRIBE_ENDPOINT_URL` | Modal endpoint for TRIBE v2 inference. |
+| `TRIBE_HEALTH_URL` | Modal health probe for the GPU status banner. |
+| `MIROFISH_ENDPOINT_URL` | Modal endpoint for MiroFish swarm sim. |
+| `MIROFISH_HEALTH_URL` | Modal health probe. |
+| `AUTORESEARCH_ENDPOINT_URL` | Modal endpoint for AutoResearch optimisation. |
+| `AUTORESEARCH_HEALTH_URL` | Modal health probe. |
+| `PRIVATE_OBJECT_DIR` | Object-storage path for private uploads/videos (e.g. `/<bucket>/private`). |
+| `PUBLIC_OBJECT_SEARCH_PATHS` | Comma-separated public object paths. |
+| `STRIPE_SECRET_KEY` | Stripe secret key (live mode for production). |
+| `STRIPE_PUBLISHABLE_KEY` | Stripe publishable key (live mode for production). |
+| `STRIPE_WEBHOOK_SECRET` | Endpoint signing secret for `/api/stripe/webhook`. |
+| `PORT` | Set automatically by Autoscale. |
+
+### Smoke test (after each deploy)
+
+1. `curl https://<app>.replit.app/api/healthz` → `{"status":"ok"}`.
+2. Open the deployed URL, click **Log in**, complete the OIDC flow on iOS Safari.
+   The callback should land back on `/` (no `Auth callback failed` toast).
+3. Upload a small image, run a simulation, watch the SSE stream complete.
+4. Generate one Veo3 variant via the **Improve** action.
+5. Connect Postiz and publish the variant; confirm a `published_variants` row appears.
+
 ## Licensing
 
 See `LICENSE_TRIBE_V2.md` for the TRIBE v2 commercial-use posture.

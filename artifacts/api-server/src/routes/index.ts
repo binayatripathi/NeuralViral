@@ -206,15 +206,21 @@ router.get("/simulations/:id/status", async (req: Request, res: Response) => {
   });
 });
 
-// Background pollers
+// Background pollers — guarded by Postgres advisory locks so only one
+// autoscale instance runs each poller per tick. If the lock isn't acquired,
+// we silently skip and try again next interval.
+import { runWithAdvisoryLock } from "../lib/advisoryLock";
+
 const POLL_INTERVAL_MS = 15 * 60 * 1000;
 setInterval(() => {
-  pollPublishedPosts().catch((err) => console.error("[PostizPoller] Interval error:", err));
+  runWithAdvisoryLock("neuralviral.postiz_poller", () => pollPublishedPosts())
+    .catch((err) => console.error("[PostizPoller] Interval error:", err));
 }, POLL_INTERVAL_MS);
 
 const AB_POLL_MS = 10 * 60 * 1000;
 setInterval(() => {
-  pollAbTestDecisions().catch((err) => console.error("[AbTestPoller] Interval error:", err));
+  runWithAdvisoryLock("neuralviral.abtest_poller", () => pollAbTestDecisions())
+    .catch((err) => console.error("[AbTestPoller] Interval error:", err));
 }, AB_POLL_MS);
 
 export default router;

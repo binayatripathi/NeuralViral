@@ -10,14 +10,11 @@ import {
   deleteSession,
   getOidcConfig,
   getSessionId,
+  signOAuthState,
+  verifyOAuthState,
 } from "../lib/auth";
 
 export const authRouter = Router();
-
-const pendingStates = new Map<
-  string,
-  { verifier: string; nonce: string | undefined; returnTo: string }
->();
 
 authRouter.get("/login", async (req: Request, res: Response) => {
   try {
@@ -27,10 +24,9 @@ authRouter.get("/login", async (req: Request, res: Response) => {
     const codeVerifier = oidc.randomPKCECodeVerifier();
     const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
     const nonce = oidc.randomNonce();
-    const state = oidc.randomState();
-
-    pendingStates.set(state, { verifier: codeVerifier, nonce, returnTo });
-    setTimeout(() => pendingStates.delete(state), 5 * 60 * 1000);
+    // Sign the verifier+nonce+returnTo into the state parameter so the
+    // callback works even when it lands on a different autoscale instance.
+    const state = signOAuthState({ v: codeVerifier, n: nonce, r: returnTo });
 
     const protocol = req.headers["x-forwarded-proto"] || "https";
     const host = req.headers.host;
@@ -58,12 +54,14 @@ authRouter.get("/login", async (req: Request, res: Response) => {
 authRouter.get("/callback", async (req: Request, res: Response) => {
   try {
     const state = req.query.state as string;
-    const pending = pendingStates.get(state);
+    const pending = state ? verifyOAuthState(state) : null;
     if (!pending) {
       res.status(400).json({ error: "Invalid state" });
       return;
     }
-    pendingStates.delete(state);
+    const verifier = pending.v;
+    const nonce = pending.n;
+    const returnTo = pending.r;
 
     const config = await getOidcConfig();
     const protocol = req.headers["x-forwarded-proto"] || "https";
@@ -77,8 +75,8 @@ authRouter.get("/callback", async (req: Request, res: Response) => {
       config,
       currentUrl,
       {
-        pkceCodeVerifier: pending.verifier,
-        expectedNonce: pending.nonce,
+        pkceCodeVerifier: verifier,
+        expectedNonce: nonce,
         expectedState: state,
       },
       { redirect_uri: redirectUri },
@@ -134,7 +132,7 @@ authRouter.get("/callback", async (req: Request, res: Response) => {
       path: "/",
     });
 
-    res.redirect(pending.returnTo || "/");
+    res.redirect(returnTo || "/");
   } catch (err) {
     console.error("Callback error:", err);
     res.status(500).json({ error: "Auth callback failed" });

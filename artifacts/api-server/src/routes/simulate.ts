@@ -11,8 +11,10 @@ import {
 import { eq, desc, inArray } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
-import fs from "fs";
+import { randomUUID } from "crypto";
+import { objectStorageClient } from "../lib/objectStorage";
 import { validatePublicUrl } from "../lib/urlValidator";
+import { rateLimit } from "../middlewares/rateLimit";
 import { scrapeBusinessContext } from "../lib/urlScraper";
 import {
   SOCIAL_VIDEO_MAX_BYTES,
@@ -24,20 +26,13 @@ import { computeFingerprintSimilarity, getUserFingerprint } from "../lib/fingerp
 
 export const simulateRouter = Router();
 
-// ─── Upload (multer) ────────────────────────────────────────────────────────
-const uploadDir = "/tmp/neural-virality-uploads";
-if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`);
-  },
-});
-
+// ─── Upload (multer, in-memory → object storage) ────────────────────────────
+// We can't write to /tmp under autoscale because the upload request and the
+// downstream simulation may run on different instances. Files are buffered in
+// memory by multer, then streamed straight to private object storage and the
+// storage object name is recorded on the upload row.
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 100 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const allowed = /\.(mp4|mov|avi|webm|jpg|jpeg|png|gif|webp|mp3|wav|ogg|m4a|flac|txt|md|csv|json)$/i;
@@ -45,6 +40,53 @@ const upload = multer({
     else cb(new Error("Allowed formats: video/image/audio/text"));
   },
 });
+
+function parsePrivateObjectDir(): { bucketName: string; dirPrefix: string } {
+  const raw = process.env.PRIVATE_OBJECT_DIR;
+  if (!raw) throw new Error("PRIVATE_OBJECT_DIR is not configured");
+  const trimmed = raw.startsWith("/") ? raw.slice(1) : raw;
+  const parts = trimmed.split("/");
+  return { bucketName: parts[0], dirPrefix: parts.slice(1).join("/") };
+}
+
+async function uploadBufferToStorage(
+  buffer: Buffer,
+  originalName: string,
+  contentType: string,
+): Promise<string> {
+  const { bucketName, dirPrefix } = parsePrivateObjectDir();
+  const ext = path.extname(originalName) || "";
+  const objectId = `${Date.now()}-${randomUUID()}${ext}`;
+  const objectName = dirPrefix
+    ? `${dirPrefix}/uploads/${objectId}`
+    : `uploads/${objectId}`;
+  const file = objectStorageClient.bucket(bucketName).file(objectName);
+  await file.save(buffer, {
+    metadata: { contentType: contentType || "application/octet-stream" },
+    resumable: false,
+  });
+  // Return the canonical storage path (`/<bucket>/<object>`) — readable by
+  // `readUploadAsBase64` from any instance.
+  return `/${bucketName}/${objectName}`;
+}
+
+async function readStorageObjectAsBase64(storagePath: string): Promise<string | null> {
+  try {
+    const trimmed = storagePath.startsWith("/") ? storagePath.slice(1) : storagePath;
+    const idx = trimmed.indexOf("/");
+    if (idx <= 0) return null;
+    const bucketName = trimmed.slice(0, idx);
+    const objectName = trimmed.slice(idx + 1);
+    const [data] = await objectStorageClient
+      .bucket(bucketName)
+      .file(objectName)
+      .download();
+    return data.toString("base64");
+  } catch (err) {
+    console.error("[Storage] readObject failed:", err);
+    return null;
+  }
+}
 
 // Reviews are FREE for any signed-in user — no quota gating.
 simulateRouter.post("/upload", upload.single("file"), async (req: Request, res: Response) => {
@@ -72,13 +114,30 @@ simulateRouter.post("/upload", upload.single("file"), async (req: Request, res: 
       }
     }
 
+    let storagePath: string | null = null;
+    if (req.file?.buffer) {
+      try {
+        storagePath = await uploadBufferToStorage(
+          req.file.buffer,
+          req.file.originalname || "upload.bin",
+          req.file.mimetype || "application/octet-stream",
+        );
+      } catch (err) {
+        console.error("Object storage upload error:", err);
+        res.status(500).json({
+          error: "Could not store uploaded file. Make sure object storage is configured.",
+        });
+        return;
+      }
+    }
+
     const [uploadRecord] = await db
       .insert(uploadsTable)
       .values({
         userId: req.user?.id ?? null,
         contentType,
         filename: req.file?.originalname ?? null,
-        filePath: req.file?.path ?? null,
+        filePath: storagePath,
         url: safeUrl,
       })
       .returning();
@@ -96,7 +155,16 @@ simulateRouter.post("/upload", upload.single("file"), async (req: Request, res: 
 });
 
 // Start simulation — auth + real upload required. No demo / synthetic results.
-simulateRouter.post("/simulate", async (req: Request, res: Response) => {
+simulateRouter.post(
+  "/simulate",
+  rateLimit({
+    action: "simulate",
+    perMinute: 5,
+    perDay: 50,
+    proPerMinute: 20,
+    proPerDay: 500,
+  }),
+  async (req: Request, res: Response) => {
   try {
     if (!req.isAuthenticated()) {
       res.status(401).json({ error: "Login required to run simulations" });
@@ -469,13 +537,8 @@ interface UploadRecord {
   contentType: string;
 }
 
-async function readFileAsBase64(filePath: string): Promise<string | null> {
-  try {
-    const data = await fs.promises.readFile(filePath);
-    return data.toString("base64");
-  } catch {
-    return null;
-  }
+async function readFileAsBase64(storagePath: string): Promise<string | null> {
+  return readStorageObjectAsBase64(storagePath);
 }
 
 const MAX_MEDIA_BYTES = SOCIAL_VIDEO_MAX_BYTES;

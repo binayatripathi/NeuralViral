@@ -235,3 +235,15 @@ export const winnerDecisionsTable = pgTable("winner_decisions", {
 
 export type WinnerDecision = typeof winnerDecisionsTable.$inferSelect;
 export type InsertWinnerDecision = typeof winnerDecisionsTable.$inferInsert;
+
+// Cross-instance rate limit events. Each call to a rate-limited endpoint
+// inserts one row; the limiter counts rows in the configured time window.
+// Old rows are pruned opportunistically by the limiter itself.
+export const rateLimitEventsTable = pgTable("rate_limit_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull(),
+  action: varchar("action").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type RateLimitEvent = typeof rateLimitEventsTable.$inferSelect;

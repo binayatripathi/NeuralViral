@@ -9,6 +9,7 @@ import { eq, and, inArray, sql } from "drizzle-orm";
 import { callJson, openai } from "../lib/ai-client";
 import { debitCredits, creditCredits } from "./credits";
 import { objectStorageClient } from "../lib/objectStorage";
+import { rateLimit } from "../middlewares/rateLimit";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { writeFile, readFile, unlink } from "fs/promises";
@@ -797,6 +798,13 @@ videoGenerateRouter.get(
 
 videoGenerateRouter.post(
   "/simulations/:id/generate-variants",
+  rateLimit({
+    action: "video_generate",
+    perMinute: 2,
+    perDay: 20,
+    proPerMinute: 10,
+    proPerDay: 200,
+  }),
   async (req: Request, res: Response) => {
     if (!req.isAuthenticated()) {
       res.status(401).json({ error: "Login required" });

@@ -86,3 +86,79 @@ export function getSessionId(req: Request): string | undefined {
   }
   return req.cookies?.[SESSION_COOKIE];
 }
+
+// ─── Stateless OAuth state via HMAC signing ──────────────────────────────────
+// The OAuth `state` parameter must round-trip the PKCE verifier and nonce
+// across instances under autoscale. Instead of storing them in a per-process
+// Map (which dies on cold start), we sign the payload with HMAC and put the
+// signed blob *into* the state itself. The callback verifies the signature
+// and reads the verifier/nonce back without any storage lookup.
+export interface OAuthStatePayload {
+  v: string; // PKCE verifier
+  n?: string; // nonce
+  r: string; // returnTo
+  e: number; // expiry (epoch seconds)
+}
+
+const STATE_TTL_SECONDS = 10 * 60;
+
+function getStateSecret(): string {
+  const secret = process.env.STATE_SIGNING_SECRET || process.env.SESSION_SECRET || "";
+  if (!secret || secret.length < 16) {
+    throw new Error(
+      "STATE_SIGNING_SECRET (or SESSION_SECRET) is required and must be at least 16 chars. " +
+      "Set a random high-entropy value before deploying — REPL_ID is NOT a secret.",
+    );
+  }
+  return secret;
+}
+
+function b64urlEncode(buf: Buffer): string {
+  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(s: string): Buffer {
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
+  return Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
+}
+
+export function signOAuthState(payload: Omit<OAuthStatePayload, "e">): string {
+  const secret = getStateSecret();
+  if (!secret) throw new Error("Cannot sign OAuth state: no signing secret available");
+  const full: OAuthStatePayload = {
+    ...payload,
+    e: Math.floor(Date.now() / 1000) + STATE_TTL_SECONDS,
+  };
+  const body = b64urlEncode(Buffer.from(JSON.stringify(full)));
+  const sig = b64urlEncode(
+    crypto.createHmac("sha256", secret).update(body).digest(),
+  );
+  return `${body}.${sig}`;
+}
+
+export function verifyOAuthState(state: string): OAuthStatePayload | null {
+  const secret = getStateSecret();
+  if (!secret) return null;
+  const idx = state.lastIndexOf(".");
+  if (idx <= 0) return null;
+  const body = state.slice(0, idx);
+  const sig = state.slice(idx + 1);
+  const expected = b64urlEncode(
+    crypto.createHmac("sha256", secret).update(body).digest(),
+  );
+  // Constant-time compare
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  let parsed: OAuthStatePayload;
+  try {
+    parsed = JSON.parse(b64urlDecode(body).toString("utf8")) as OAuthStatePayload;
+  } catch {
+    return null;
+  }
+  if (typeof parsed.e !== "number" || parsed.e < Math.floor(Date.now() / 1000)) {
+    return null;
+  }
+  return parsed;
+}
