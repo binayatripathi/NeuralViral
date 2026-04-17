@@ -78,6 +78,11 @@ export const publishedVariantsTable = pgTable("published_variants", {
   generatedVariantId: text("generated_variant_id"),
   postizPostId: text("postiz_post_id"),
   channelIds: jsonb("channel_ids"),
+  // Per-channel publish outcome captured from Postiz at publish time.
+  // Shape: ChannelPublishResult[] = [{ channelId, success, postizPostId?, error? }]
+  // Persisting the full map (not just successes) lets the UI surface per-channel
+  // status across reloads and lets a retry button target only the failed channels.
+  channelResultsJson: jsonb("channel_results_json"),
   scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
   publishedAt: timestamp("published_at", { withTimezone: true }),
   predictedScore: integer("predicted_score"),

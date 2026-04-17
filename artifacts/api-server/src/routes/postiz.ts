@@ -8,7 +8,7 @@ import {
   simulationsTable,
   generatedVariantsTable,
 } from "@workspace/db";
-import { eq, and, or } from "drizzle-orm";
+import { eq, and, or, asc } from "drizzle-orm";
 
 const REPLIT_SIDECAR = "http://127.0.0.1:1106";
 
@@ -297,6 +297,7 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
         variantIndex,
         postizPostId,
         channelIds: successResults.map((r) => r.channelId),
+        channelResultsJson: channelResults,
         scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
         publishedAt: scheduledAt ? null : new Date(),
         predictedScore,
@@ -492,6 +493,7 @@ postizRouter.post("/publish/video", async (req: Request, res: Response) => {
         generatedVariantId: generatedVariantId ?? null,
         postizPostId,
         channelIds: successResults.map((r) => r.channelId),
+        channelResultsJson: channelResults,
         scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
         publishedAt: scheduledAt ? null : new Date(),
         predictedScore,
@@ -604,7 +606,8 @@ postizRouter.get("/publish/simulation/:simulationId", async (req: Request, res: 
       .where(and(
         eq(publishedVariantsTable.simulationId, simulationId),
         eq(publishedVariantsTable.userId, req.user!.id),
-      ));
+      ))
+      .orderBy(asc(publishedVariantsTable.createdAt));
 
     res.json({ publishedVariants: variants });
   } catch (err) {

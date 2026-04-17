@@ -107,6 +107,8 @@ interface PublishedVariant {
   realEngagementRate?: string;
   lastPolledAt?: string;
   status: string;
+  channelResultsJson?: ChannelPublishResult[];
+  publishError?: string;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -217,6 +219,7 @@ function PublisherPanel({
   variantIndex,
   simulationId,
   simulationResult,
+  initialChannelResults,
   onClose,
   onPublished,
 }: {
@@ -224,6 +227,7 @@ function PublisherPanel({
   variantIndex: number;
   simulationId: string;
   simulationResult: Record<string, unknown>;
+  initialChannelResults?: ChannelPublishResult[];
   onClose: () => void;
   onPublished: () => void;
 }) {
@@ -232,7 +236,9 @@ function PublisherPanel({
   );
   const [selectedChannels, setSelectedChannels] = useState<string[]>([]);
   const [scheduledAt, setScheduledAt] = useState("");
-  const [channelResults, setChannelResults] = useState<ChannelPublishResult[] | null>(null);
+  const [channelResults, setChannelResults] = useState<ChannelPublishResult[] | null>(
+    initialChannelResults && initialChannelResults.length > 0 ? initialChannelResults : null,
+  );
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -730,7 +736,7 @@ export default function Result() {
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number }> | null>(null);
-  const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string } } | null>(null);
+  const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string }; initialChannelResults?: ChannelPublishResult[] } | null>(null);
 
   const { data: generatedVariantsData } = useQuery({
     queryKey: ["generated-variants", params.id],
@@ -859,6 +865,7 @@ export default function Result() {
           variantIndex={publisherPanel.variantIndex}
           simulationId={params.id ?? ""}
           simulationResult={res as unknown as Record<string, unknown>}
+          initialChannelResults={publisherPanel.initialChannelResults}
           onClose={() => setPublisherPanel(null)}
           onPublished={() => refetchPublished()}
         />
@@ -1284,7 +1291,9 @@ export default function Result() {
                 {/* Content variant cards */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(localVariants ?? res.contentVariants).map((variant: any, i: number) => {
-                    const publishedVariant = publishedVariants?.find((pv) => pv.variantIndex === i);
+                    const variantPublishHistory = publishedVariants?.filter((pv) => pv.variantIndex === i) ?? [];
+                    const publishedVariant = variantPublishHistory[variantPublishHistory.length - 1];
+                    const failedChannels = publishedVariant?.channelResultsJson?.filter((r) => !r.success) ?? [];
                     const scoreDelta = variant.scoreDelta;
                     return (
                       <div key={i} className="relative bg-gradient-to-b from-white/5 to-transparent border border-white/10 p-6 rounded-xl hover:border-yellow-400/50 transition-all">
@@ -1327,11 +1336,34 @@ export default function Result() {
                         {isAuthenticated && (
                           <div className="mt-4 pt-4 border-t border-white/10">
                             {publishedVariant ? (
-                              <div className="flex items-center gap-2">
-                                <Badge className="bg-green-500/15 text-green-400 border-green-500/30 gap-1.5">
-                                  <Check className="w-3 h-3" />
-                                  {publishedVariant.scheduledAt ? "Scheduled" : "Published"}
-                                </Badge>
+                              <div className="flex flex-col gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <Badge className="bg-green-500/15 text-green-400 border-green-500/30 gap-1.5">
+                                    <Check className="w-3 h-3" />
+                                    {publishedVariant.scheduledAt ? "Scheduled" : "Published"}
+                                  </Badge>
+                                  {failedChannels.length > 0 && (
+                                    <Badge className="bg-red-500/15 text-red-400 border-red-500/30 gap-1.5">
+                                      <XCircle className="w-3 h-3" />
+                                      {failedChannels.length} failed
+                                    </Badge>
+                                  )}
+                                </div>
+                                {failedChannels.length > 0 && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="border-red-400/40 text-red-300 hover:bg-red-400/10 gap-1.5 w-full"
+                                    onClick={() => setPublisherPanel({
+                                      variantIndex: i,
+                                      variant,
+                                      initialChannelResults: publishedVariant.channelResultsJson,
+                                    })}
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    Retry {failedChannels.length} failed channel{failedChannels.length === 1 ? "" : "s"}
+                                  </Button>
+                                )}
                               </div>
                             ) : (
                               <Button
