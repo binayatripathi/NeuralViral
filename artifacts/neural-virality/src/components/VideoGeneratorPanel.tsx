@@ -38,6 +38,7 @@ interface GeneratedVariant {
   status: "queued" | "generating" | "ready" | "failed";
   stage?: GenerationStage;
   queuePosition?: number;
+  queueLength?: number;
   videoUrl?: string;
   predictedScore?: number;
   originalScore?: number;
@@ -299,10 +300,11 @@ export function VideoGeneratorPanel({
     if (type === "queued") {
       const variantId = event.variantId as string | undefined;
       const queuePosition = event.queuePosition as number | undefined;
+      const queueLength = event.queueLength as number | undefined;
       setGeneratedVariants((prev) =>
         prev.map((v) =>
           v.variantIndex === variantIndex
-            ? { ...v, status: "queued", id: variantId ?? v.id, queuePosition }
+            ? { ...v, status: "queued", id: variantId ?? v.id, queuePosition, queueLength }
             : v
         )
       );
@@ -318,6 +320,7 @@ export function VideoGeneratorPanel({
                 stage,
                 id: variantId ?? v.id,
                 queuePosition: undefined,
+                queueLength: undefined,
               }
             : v
         )
@@ -480,9 +483,11 @@ export function VideoGeneratorPanel({
                         {v.status === "generating" && v.stage
                           ? STAGE_LABELS[v.stage].replace("…", "")
                           : v.status === "queued" && v.queuePosition != null
-                            ? v.queuePosition === 0
-                              ? "Queued · next up"
-                              : `Queued · ${v.queuePosition} ahead`
+                            ? v.queueLength != null
+                              ? `Queued · position ${v.queuePosition} of ${v.queueLength}`
+                              : v.queuePosition === 1
+                                ? "Queued · next up"
+                                : `Queued · position ${v.queuePosition}`
                             : v.status}
                       </span>
                     </div>

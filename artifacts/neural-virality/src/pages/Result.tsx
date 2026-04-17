@@ -126,21 +126,45 @@ async function fetchPublishedVariants(simulationId: string): Promise<PublishedVa
   return data.publishedVariants ?? [];
 }
 
+interface ChannelPublishResult {
+  channelId: string;
+  success: boolean;
+  postizPostId?: string | null;
+  error?: string;
+}
+
+interface PublishResponse {
+  success: boolean;
+  publishedVariantId?: string;
+  postizPostId?: string | null;
+  channelResults?: ChannelPublishResult[];
+  error?: string;
+}
+
 async function publishVariant(payload: {
   simulationId: string;
   variantIndex: number;
   channelIds: string[];
   content: string;
   scheduledAt?: string;
-}) {
+}): Promise<PublishResponse> {
   const res = await fetch(`${BASE}/api/publish`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? "Failed to publish");
+  const data = (await res.json()) as PublishResponse;
+  if (!res.ok && !data.channelResults) {
+    throw new Error(data.error ?? "Failed to publish");
+  }
+  if (!res.ok) {
+    // All channels failed — surface a structured error so caller can render
+    // per-channel detail.
+    const err = new Error(data.error ?? "Failed to publish") as Error & { channelResults?: ChannelPublishResult[] };
+    err.channelResults = data.channelResults;
+    throw err;
+  }
   return data;
 }
 
@@ -208,6 +232,7 @@ function PublisherPanel({
   );
   const [selectedChannels, setSelectedChannels] = useState<string[]>([]);
   const [scheduledAt, setScheduledAt] = useState("");
+  const [channelResults, setChannelResults] = useState<ChannelPublishResult[] | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -218,16 +243,44 @@ function PublisherPanel({
 
   const publishMutation = useMutation({
     mutationFn: publishVariant,
-    onSuccess: () => {
-      toast({ title: "Published!", description: "Your content has been sent to Postiz." });
+    onSuccess: (data) => {
+      const results = data.channelResults ?? [];
+      setChannelResults(results);
+      const failed = results.filter((r) => !r.success);
+      const succeeded = results.filter((r) => r.success);
+      if (failed.length === 0) {
+        toast({ title: "Published!", description: `Sent to ${succeeded.length} channel(s) on Postiz.` });
+      } else {
+        toast({
+          title: `Partially published`,
+          description: `${succeeded.length} succeeded · ${failed.length} failed. See per-channel detail.`,
+          variant: "destructive",
+        });
+      }
       queryClient.invalidateQueries({ queryKey: ["published-variants", simulationId] });
       onPublished();
-      onClose();
     },
-    onError: (err: Error) => {
-      toast({ title: "Publish failed", description: err.message, variant: "destructive" });
+    onError: (err: Error & { channelResults?: ChannelPublishResult[] }) => {
+      if (err.channelResults?.length) {
+        setChannelResults(err.channelResults);
+        toast({
+          title: "Publish failed",
+          description: "All channels failed — see per-channel detail.",
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "Publish failed", description: err.message, variant: "destructive" });
+      }
     },
   });
+
+  const channelLookup = React.useMemo(() => {
+    const map = new Map<string, PostizChannel>();
+    for (const ch of postizConn?.channels ?? []) map.set(ch.id, ch);
+    return map;
+  }, [postizConn?.channels]);
+
+  const allSucceeded = channelResults != null && channelResults.every((r) => r.success);
 
   const toggleChannel = (id: string) => {
     setSelectedChannels((prev) =>
@@ -352,34 +405,92 @@ function PublisherPanel({
           </div>
         </div>
 
+        {/* Per-channel publish results */}
+        {channelResults && channelResults.length > 0 && (
+          <div className="px-6 pb-2">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+              Per-channel result
+            </p>
+            <div className="space-y-1.5">
+              {channelResults.map((r) => {
+                const ch = channelLookup.get(r.channelId);
+                const name = ch?.name ?? r.channelId;
+                const type = ch?.type ?? "channel";
+                return (
+                  <div
+                    key={r.channelId}
+                    className={`flex items-start gap-3 p-3 rounded-lg border text-sm ${
+                      r.success
+                        ? "bg-green-500/10 border-green-500/30 text-green-200"
+                        : "bg-red-500/10 border-red-500/30 text-red-200"
+                    }`}
+                  >
+                    {r.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-green-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-white truncate">{name}</span>
+                        <span className="text-[10px] uppercase text-muted-foreground">{type}</span>
+                      </div>
+                      {r.success ? (
+                        <p className="text-xs text-green-300/80 mt-0.5">
+                          {scheduledAt ? "Scheduled" : "Published"}
+                          {r.postizPostId ? ` · ${r.postizPostId.slice(0, 8)}…` : ""}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-red-300/90 mt-0.5 break-words">{r.error ?? "Failed"}</p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="flex gap-3 p-6 border-t border-white/10">
           <Button variant="outline" onClick={onClose} className="flex-1 border-white/20 text-white">
-            Cancel
+            {channelResults ? "Close" : "Cancel"}
           </Button>
-          <Button
-            className="flex-1 gap-2"
-            disabled={
-              !content.trim() ||
-              selectedChannels.length === 0 ||
-              publishMutation.isPending
-            }
-            onClick={() =>
-              publishMutation.mutate({
-                simulationId,
-                variantIndex,
-                channelIds: selectedChannels,
-                content: content.trim(),
-                scheduledAt: scheduledAt || undefined,
-              })
-            }
-          >
-            {publishMutation.isPending ? (
-              <RefreshCw className="w-4 h-4 animate-spin" />
-            ) : (
-              <Send className="w-4 h-4" />
-            )}
-            {scheduledAt ? "Schedule Post" : "Publish Now"}
-          </Button>
+          {!allSucceeded && (
+            <Button
+              className="flex-1 gap-2"
+              disabled={
+                !content.trim() ||
+                (channelResults
+                  ? channelResults.every((r) => r.success)
+                  : selectedChannels.length === 0) ||
+                publishMutation.isPending
+              }
+              onClick={() => {
+                // If retrying, only retry channels that failed previously
+                const idsToPost = channelResults
+                  ? channelResults.filter((r) => !r.success).map((r) => r.channelId)
+                  : selectedChannels;
+                publishMutation.mutate({
+                  simulationId,
+                  variantIndex,
+                  channelIds: idsToPost,
+                  content: content.trim(),
+                  scheduledAt: scheduledAt || undefined,
+                });
+              }}
+            >
+              {publishMutation.isPending ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+              {channelResults
+                ? `Retry ${channelResults.filter((r) => !r.success).length} failed`
+                : scheduledAt
+                  ? "Schedule Post"
+                  : "Publish Now"}
+            </Button>
+          )}
         </div>
       </div>
     </div>

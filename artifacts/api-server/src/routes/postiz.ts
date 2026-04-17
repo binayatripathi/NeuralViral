@@ -27,6 +27,60 @@ interface PostizChannel {
   picture?: string;
 }
 
+export interface ChannelPublishResult {
+  channelId: string;
+  success: boolean;
+  postizPostId?: string | null;
+  error?: string;
+}
+
+interface PostizPostEntry {
+  integration: { id: string };
+  value: Array<{ content: string; id: string; image: Array<{ path: string; id: string }> }>;
+  group: string;
+  settings: { __type: "facebook" };
+}
+
+/**
+ * Submit one Postiz post per channel and collect per-channel results.
+ * Each channel is attempted independently so a single failing channel does
+ * not block the others.
+ */
+async function postPerChannel(
+  client: Postiz,
+  channelIds: string[],
+  scheduledAt: string | undefined,
+  buildPost: (channelId: string) => PostizPostEntry,
+): Promise<ChannelPublishResult[]> {
+  const postDate = scheduledAt ? new Date(scheduledAt).toISOString() : new Date().toISOString();
+  const postType = scheduledAt ? "schedule" as const : "now" as const;
+
+  const results = await Promise.all(channelIds.map(async (channelId) => {
+    try {
+      const postPayload = {
+        type: postType,
+        shortLink: false,
+        date: postDate,
+        tags: [],
+        posts: [buildPost(channelId)],
+      };
+      const postResult = await client.post(postPayload) as { id?: string; posts?: Array<{ id?: string }> } | unknown;
+      let postizPostId: string | null = null;
+      if (postResult && typeof postResult === "object") {
+        const pr = postResult as { id?: string; posts?: Array<{ id?: string }> };
+        postizPostId = pr.id ?? pr.posts?.[0]?.id ?? null;
+      }
+      return { channelId, success: true, postizPostId } satisfies ChannelPublishResult;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[Postiz] Channel ${channelId} publish failed:`, msg);
+      return { channelId, success: false, error: msg } satisfies ChannelPublishResult;
+    }
+  }));
+
+  return results;
+}
+
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
 // GET /api/postiz/connection — get current connection status + channels
@@ -191,32 +245,20 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
       return;
     }
 
-    // Use Postiz SDK to create the post
+    // Use Postiz SDK to create the post — submit each channel separately so
+    // the UI can show per-channel success / error rather than a single
+    // aggregated state.
     const client = makeClient(conn.apiKey);
-    const postDate = scheduledAt ? new Date(scheduledAt).toISOString() : new Date().toISOString();
-    const postType = scheduledAt ? "schedule" as const : "now" as const;
+    const channelResults = await postPerChannel(client, channelIds, scheduledAt, (channelId) => ({
+      integration: { id: channelId },
+      value: [{ content, id: crypto.randomUUID(), image: [] }],
+      group: crypto.randomUUID(),
+      settings: { __type: "facebook" as const } as { __type: "facebook" },
+    }));
 
-    const postPayload = {
-      type: postType,
-      shortLink: false,
-      date: postDate,
-      tags: [],
-      posts: channelIds.map((channelId) => ({
-        integration: { id: channelId },
-        value: [{ content, id: crypto.randomUUID(), image: [] }],
-        group: crypto.randomUUID(),
-        settings: { __type: "facebook" as const } as { __type: "facebook" },
-      })),
-    };
-
-    const postResult = await client.post(postPayload) as { id?: string; posts?: Array<{ id?: string }> } | unknown;
-
-    // Extract post ID from result
-    let postizPostId: string | null = null;
-    if (postResult && typeof postResult === "object") {
-      const pr = postResult as { id?: string; posts?: Array<{ id?: string }> };
-      postizPostId = pr.id ?? pr.posts?.[0]?.id ?? null;
-    }
+    const successResults = channelResults.filter((r) => r.success);
+    const successCount = successResults.length;
+    const postizPostId = successResults.find((r) => r.postizPostId)?.postizPostId ?? null;
 
     // Freeze predicted metrics snapshot
     const predictedScore = typeof simResult?.neuralViralityScore === "number"
@@ -232,6 +274,21 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
       ? String(simResult.viralityVelocity)
       : null;
 
+    if (successCount === 0) {
+      // All channels failed — return per-channel detail so UI can show errors.
+      res.status(502).json({
+        success: false,
+        error: "All channels failed to publish",
+        channelResults,
+      });
+      return;
+    }
+
+    const failureMsg = channelResults
+      .filter((r) => !r.success && r.error)
+      .map((r) => `${r.channelId}: ${r.error}`)
+      .join("; ") || null;
+
     const [published] = await db
       .insert(publishedVariantsTable)
       .values({
@@ -239,7 +296,7 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
         simulationId,
         variantIndex,
         postizPostId,
-        channelIds,
+        channelIds: successResults.map((r) => r.channelId),
         scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
         publishedAt: scheduledAt ? null : new Date(),
         predictedScore,
@@ -247,10 +304,16 @@ postizRouter.post("/publish", async (req: Request, res: Response) => {
         predictedShareProbability: predictedShareProb,
         predictedViralityVelocity,
         status: scheduledAt ? "pending" : "published",
+        publishError: failureMsg,
       })
       .returning();
 
-    res.json({ success: true, publishedVariantId: published.id, postizPostId });
+    res.json({
+      success: true,
+      publishedVariantId: published.id,
+      postizPostId,
+      channelResults,
+    });
   } catch (err) {
     console.error("Publish error:", err);
     const msg = err instanceof Error ? err.message : "Failed to publish post";
@@ -392,31 +455,33 @@ postizRouter.post("/publish/video", async (req: Request, res: Response) => {
       return;
     }
 
-    // Use Postiz SDK to create the post with the video URL
+    // Use Postiz SDK to create the post with the video URL — submit each
+    // channel separately so the UI can show per-channel success / error.
     const client = makeClient(conn.apiKey);
-    const postDate = scheduledAt ? new Date(scheduledAt).toISOString() : new Date().toISOString();
-    const postType = scheduledAt ? "schedule" as const : "now" as const;
+    const channelResults = await postPerChannel(client, channelIds, scheduledAt, (channelId) => ({
+      integration: { id: channelId },
+      value: [{ content: caption, id: crypto.randomUUID(), image: [{ path: videoSignedUrl, id: crypto.randomUUID() }] }],
+      group: crypto.randomUUID(),
+      settings: { __type: "facebook" as const } as { __type: "facebook" },
+    }));
 
-    const postPayload = {
-      type: postType,
-      shortLink: false,
-      date: postDate,
-      tags: [],
-      posts: channelIds.map((channelId) => ({
-        integration: { id: channelId },
-        value: [{ content: caption, id: crypto.randomUUID(), image: [{ path: videoSignedUrl, id: crypto.randomUUID() }] }],
-        group: crypto.randomUUID(),
-        settings: { __type: "facebook" as const } as { __type: "facebook" },
-      })),
-    };
+    const successResults = channelResults.filter((r) => r.success);
+    const successCount = successResults.length;
+    const postizPostId = successResults.find((r) => r.postizPostId)?.postizPostId ?? null;
 
-    const postResult = await client.post(postPayload) as { id?: string; posts?: Array<{ id?: string }> } | unknown;
-
-    let postizPostId: string | null = null;
-    if (postResult && typeof postResult === "object") {
-      const pr = postResult as { id?: string; posts?: Array<{ id?: string }> };
-      postizPostId = pr.id ?? pr.posts?.[0]?.id ?? null;
+    if (successCount === 0) {
+      res.status(502).json({
+        success: false,
+        error: "All channels failed to publish",
+        channelResults,
+      });
+      return;
     }
+
+    const failureMsg = channelResults
+      .filter((r) => !r.success && r.error)
+      .map((r) => `${r.channelId}: ${r.error}`)
+      .join("; ") || null;
 
     const [published] = await db
       .insert(publishedVariantsTable)
@@ -426,7 +491,7 @@ postizRouter.post("/publish/video", async (req: Request, res: Response) => {
         variantIndex,
         generatedVariantId: generatedVariantId ?? null,
         postizPostId,
-        channelIds,
+        channelIds: successResults.map((r) => r.channelId),
         scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
         publishedAt: scheduledAt ? null : new Date(),
         predictedScore,
@@ -434,6 +499,7 @@ postizRouter.post("/publish/video", async (req: Request, res: Response) => {
         predictedShareProbability: predictedShareProb,
         predictedViralityVelocity,
         status: scheduledAt ? "pending" : "published",
+        publishError: failureMsg,
       })
       .returning();
 
@@ -442,6 +508,7 @@ postizRouter.post("/publish/video", async (req: Request, res: Response) => {
       publishedVariantId: published.id,
       postizPostId,
       scheduledAt: scheduledAt ?? null,
+      channelResults,
     });
   } catch (err) {
     console.error("Publish video error:", err);

@@ -453,15 +453,33 @@ interface Veo3OperationResponse {
 
 const VEO3_MAX_CONCURRENT = 2;
 let veo3ActiveCount = 0;
-const veo3Queue: Array<() => void> = [];
 
-function veo3SemaphoreAcquire(): Promise<void> {
+interface Veo3Waiter {
+  resolve: () => void;
+  onPositionUpdate?: (position: number, queueLength: number) => void;
+}
+const veo3Queue: Veo3Waiter[] = [];
+
+function veo3QueueSnapshot() {
+  return {
+    queueLength: veo3Queue.length,
+    activeCount: veo3ActiveCount,
+    maxConcurrent: VEO3_MAX_CONCURRENT,
+  };
+}
+
+function veo3SemaphoreAcquire(
+  onPositionUpdate?: (position: number, queueLength: number) => void,
+): Promise<void> {
   return new Promise((resolve) => {
     if (veo3ActiveCount < VEO3_MAX_CONCURRENT) {
       veo3ActiveCount++;
       resolve();
     } else {
-      veo3Queue.push(resolve);
+      const waiter: Veo3Waiter = { resolve, onPositionUpdate };
+      veo3Queue.push(waiter);
+      // Notify caller of its initial position (1-indexed)
+      onPositionUpdate?.(veo3Queue.length, veo3Queue.length);
     }
   });
 }
@@ -470,7 +488,11 @@ function veo3SemaphoreRelease(): void {
   const next = veo3Queue.shift();
   if (next) {
     // Hand the slot directly to the next waiter without changing the count
-    next();
+    next.resolve();
+    // Notify remaining waiters of their new (decremented) positions
+    for (let i = 0; i < veo3Queue.length; i++) {
+      veo3Queue[i].onPositionUpdate?.(i + 1, veo3Queue.length);
+    }
   } else {
     veo3ActiveCount--;
   }
@@ -483,9 +505,17 @@ function veo3SemaphoreRelease(): void {
  * Hard-fails when no API key is configured — callers must check up front
  * and refund credits before invoking this function (see /api/videos/generate).
  */
+type GenerationStage = "hook" | "core" | "cta" | "stitching" | "ready" | "failed";
+
+interface Veo3ClipOptions {
+  onQueueUpdate?: (info: { position: number; queueLength: number; activeCount: number; maxConcurrent: number }) => void;
+  onAcquired?: () => void;
+}
+
 async function generateVeo3Clip(
   prompt: string,
   clipDurationSeconds: 8 = 8,
+  options: Veo3ClipOptions = {},
 ): Promise<{ buffer: Buffer | null; error: string | null }> {
   const apiKey = process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY;
 
@@ -499,8 +529,19 @@ async function generateVeo3Clip(
   // Per-attempt inner function — acquires and releases the semaphore for each attempt.
   // Returns { buffer, error, retry429 } where retry429=true means the caller should retry.
   const runAttempt = async (): Promise<{ buffer: Buffer | null; error: string | null; retry429?: boolean }> => {
-    await veo3SemaphoreAcquire();
+    await veo3SemaphoreAcquire(options.onQueueUpdate
+      ? (position, queueLength) => {
+          const snap = veo3QueueSnapshot();
+          options.onQueueUpdate!({
+            position,
+            queueLength,
+            activeCount: snap.activeCount,
+            maxConcurrent: snap.maxConcurrent,
+          });
+        }
+      : undefined);
     try {
+      options.onAcquired?.();
       // Step 1: Submit the generation job (long-running operation)
       const createResp = await fetch(
         `${GEMINI_BASE}/models/${VEO3_MODEL}:predictLongRunning?key=${apiKey}`,
@@ -976,18 +1017,25 @@ videoGenerateRouter.post(
       sendEvent({ type: "started", variantIds: insertedIds });
 
       // Surface current Veo3 semaphore queue position so the UI can show
-      // "Queued (3rd in line)" instead of a generic spinner.
-      const veo3QueuePosition = veo3Queue.length;
-      const veo3Active = veo3ActiveCount;
-      for (let qi = 0; qi < insertedIds.length; qi++) {
-        sendEvent({
-          type: "queued",
-          variantIndex: qi,
-          variantId: insertedIds[qi],
-          queuePosition: veo3QueuePosition + qi,
-          activeCount: veo3Active,
-          maxConcurrent: VEO3_MAX_CONCURRENT,
-        });
+      // "Queued · position N of M" instead of a generic spinner.
+      // Variants generate sequentially within this job, so variant i waits for
+      // (i) prior intra-job variants plus the global queue ahead of us.
+      {
+        const snap = veo3QueueSnapshot();
+        const baseQueueLen = snap.queueLength;
+        for (let qi = 0; qi < insertedIds.length; qi++) {
+          const position = baseQueueLen + qi + 1;
+          const queueLength = baseQueueLen + insertedIds.length;
+          sendEvent({
+            type: "queued",
+            variantIndex: qi,
+            variantId: insertedIds[qi],
+            queuePosition: position,
+            queueLength,
+            activeCount: snap.activeCount,
+            maxConcurrent: snap.maxConcurrent,
+          });
+        }
       }
 
       const hasApiKey = !!(process.env.GOOGLE_AI_STUDIO_API_KEY ?? process.env.VEO3_API_KEY);
@@ -1027,12 +1075,41 @@ videoGenerateRouter.post(
         const sceneSet = sceneSets[i];
         if (!sceneSet) continue;
 
+        // Per-stage helper that surfaces semaphore queue position while waiting
+        // and flips the variant to "generating" only when the slot is acquired.
+        const runSceneWithProgress = async (
+          prompt: string,
+          stage: GenerationStage,
+        ) => {
+          return generateVeo3Clip(prompt, 8, {
+            onQueueUpdate: ({ position, queueLength, activeCount, maxConcurrent }) => {
+              sendEvent({
+                type: "queued",
+                variantIndex: i,
+                variantId,
+                queuePosition: position,
+                queueLength,
+                activeCount,
+                maxConcurrent,
+                stage,
+              });
+            },
+            onAcquired: () => {
+              sendEvent({
+                type: "progress",
+                variantIndex: i,
+                status: "generating",
+                variantId,
+                stage,
+              });
+            },
+          });
+        };
+
         await db
           .update(generatedVariantsTable)
           .set({ status: "generating" })
           .where(eq(generatedVariantsTable.id, variantId));
-
-        sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
 
         try {
           let videoUrl: string;
@@ -1042,25 +1119,22 @@ videoGenerateRouter.post(
             // ── Real Veo 3 generation mode (only mode supported) ──────────────
             // Scene 1: Hook (8s)
             console.log(`[VideoGenerate] Variant ${i}: generating hook scene`);
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "hook" });
-            const hookResult = await generateVeo3Clip(sceneSet.hookPrompt.prompt, 8);
+            const hookResult = await runSceneWithProgress(sceneSet.hookPrompt.prompt, "hook");
             if (hookResult.error || !hookResult.buffer) {
               throw new Error(hookResult.error ?? "Hook scene generation failed");
             }
 
-            // Scene 2: Core message (5s)
+            // Scene 2: Core message (8s)
             console.log(`[VideoGenerate] Variant ${i}: generating core scene`);
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "core" });
             // Core 8s: Hook(8) + Core(8) + CTA(8) = 24s — Veo3 API only accepts 8s clips reliably
-            const coreResult = await generateVeo3Clip(sceneSet.corePrompt.prompt, 8);
+            const coreResult = await runSceneWithProgress(sceneSet.corePrompt.prompt, "core");
             if (coreResult.error || !coreResult.buffer) {
               throw new Error(coreResult.error ?? "Core scene generation failed");
             }
 
             // Scene 3: CTA (8s)
             console.log(`[VideoGenerate] Variant ${i}: generating CTA scene`);
-            sendEvent({ type: "progress", variantIndex: i, status: "generating", variantId, stage: "cta" });
-            const ctaResult = await generateVeo3Clip(sceneSet.ctaPrompt.prompt, 8);
+            const ctaResult = await runSceneWithProgress(sceneSet.ctaPrompt.prompt, "cta");
             if (ctaResult.error || !ctaResult.buffer) {
               throw new Error(ctaResult.error ?? "CTA scene generation failed");
             }
