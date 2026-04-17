@@ -3,7 +3,7 @@ import { useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useDropzone } from "react-dropzone";
 import { motion, AnimatePresence } from "framer-motion";
-import { UploadCloud, Link as LinkIcon, ArrowRight, CheckCircle2, Zap, Brain, Cpu } from "lucide-react";
+import { UploadCloud, Link as LinkIcon, ArrowRight, CheckCircle2, Zap, Brain, Cpu, AlertTriangle, RefreshCw, FileUp, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -31,6 +31,26 @@ function detectUrlContentType(url: string): UploadContentBodyContentType {
   return UploadContentBodyContentType.text;
 }
 
+// Friendly messages emitted by the backend's mapYtDlpError() and the URL
+// prefetch wrapper (see artifacts/api-server/src/lib/socialVideoExtractor.ts
+// and artifacts/api-server/src/routes/simulate.ts). We match these so the
+// dedicated "couldn't fetch video" UI only shows for actual link-fetch
+// failures, not unrelated downstream simulation errors.
+const VIDEO_FETCH_ERROR_SIGNALS: RegExp[] = [
+  /couldn't fetch this video/i,
+  /100mb cap/i,
+  /private or requires sign-in/i,
+  /unavailable or has been removed/i,
+  /geo-blocked/i,
+  /supported video platform/i,
+  /resolved video url failed safety checks/i,
+  /timed out while resolving the video link/i,
+];
+
+function isVideoFetchErrorMessage(msg: string): boolean {
+  return VIDEO_FETCH_ERROR_SIGNALS.some((re) => re.test(msg));
+}
+
 interface SseEvent {
   status?: string;
   progress?: number;
@@ -50,9 +70,11 @@ export default function Simulate() {
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
 
-  const [step, setStep] = useState<"input" | "uploading" | "simulating">("input");
+  const [step, setStep] = useState<"input" | "uploading" | "simulating" | "videoLinkError">("input");
   const [simulationId, setSimulationId] = useState<string | null>(null);
   const [sseStatus, setSseStatus] = useState<SseEvent>({});
+  const [videoLinkError, setVideoLinkError] = useState<{ message: string; attemptedUrl: string } | null>(null);
+  const videoUrlAttemptRef = useRef<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -75,12 +97,19 @@ export default function Simulate() {
         } else if (data.status === "failed") {
           clearInterval(pollRef.current!);
           pollRef.current = null;
-          setStep("input");
-          toast({
-            title: "Simulation Failed",
-            description: data.error ?? "An unknown error occurred",
-            variant: "destructive",
-          });
+          const errMsg = data.error ?? "An unknown error occurred";
+          const attempted = videoUrlAttemptRef.current;
+          if (attempted && isVideoFetchErrorMessage(errMsg)) {
+            setStep("videoLinkError");
+            setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
+          } else {
+            setStep("input");
+            toast({
+              title: "Simulation Failed",
+              description: errMsg,
+              variant: "destructive",
+            });
+          }
         }
       } catch {
         /* keep polling */
@@ -103,12 +132,19 @@ export default function Simulate() {
       } else if (data.status === "failed") {
         es.close();
         if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
-        setStep("input");
-        toast({
-          title: "Simulation Failed",
-          description: data.error ?? "An unknown error occurred",
-          variant: "destructive",
-        });
+        const errMsg = data.error ?? "An unknown error occurred";
+        const attempted = videoUrlAttemptRef.current;
+        if (attempted && isVideoFetchErrorMessage(errMsg)) {
+          setStep("videoLinkError");
+          setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
+        } else {
+          setStep("input");
+          toast({
+            title: "Simulation Failed",
+            description: errMsg,
+            variant: "destructive",
+          });
+        }
       }
     };
 
@@ -146,6 +182,12 @@ export default function Simulate() {
     if (inputType === "url" && !url) return;
 
     setStep("uploading");
+    setVideoLinkError(null);
+
+    const isVideoUrlAttempt =
+      inputType === "url" && detectUrlContentType(url) === UploadContentBodyContentType.video;
+    const attemptedUrl = url;
+    videoUrlAttemptRef.current = isVideoUrlAttempt ? attemptedUrl : null;
 
     try {
       let uploadId = "";
@@ -163,10 +205,27 @@ export default function Simulate() {
       const simRes = await runMutation.mutateAsync({ data: { uploadId } });
       setSimulationId(simRes.simulationId);
     } catch (err: unknown) {
-      setStep("input");
       const message = err instanceof Error ? err.message : "Failed to start simulation";
-      toast({ title: "Error", description: message, variant: "destructive" });
+      if (isVideoUrlAttempt && isVideoFetchErrorMessage(message)) {
+        setStep("videoLinkError");
+        setVideoLinkError({ message, attemptedUrl });
+      } else {
+        setStep("input");
+        toast({ title: "Error", description: message, variant: "destructive" });
+      }
     }
+  };
+
+  const handleEditLink = () => {
+    setVideoLinkError(null);
+    setInputType("url");
+    setStep("input");
+  };
+
+  const handleSwitchToFile = () => {
+    setVideoLinkError(null);
+    setInputType("file");
+    setStep("input");
   };
 
   return (
@@ -292,6 +351,70 @@ export default function Simulate() {
                 >
                   Run Free Review <ArrowRight className="ml-2 w-5 h-5" />
                 </Button>
+              </div>
+            </motion.div>
+          )}
+
+          {step === "videoLinkError" && videoLinkError && (
+            <motion.div
+              key="video-link-error"
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="p-8 sm:p-12"
+            >
+              <div className="max-w-xl mx-auto text-center">
+                <div className="w-16 h-16 mx-auto mb-6 rounded-full bg-destructive/10 border border-destructive/30 flex items-center justify-center">
+                  <AlertTriangle className="w-8 h-8 text-destructive" />
+                </div>
+                <h2 className="text-2xl font-bold text-white mb-3">
+                  We couldn't fetch that video
+                </h2>
+                <p className="text-muted-foreground mb-6">{videoLinkError.message}</p>
+
+                <div className="bg-black/30 border border-white/10 rounded-xl p-4 mb-6 text-left">
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground mb-1">
+                    Link you pasted
+                  </p>
+                  <p className="text-sm text-white/90 break-all font-mono">
+                    {videoLinkError.attemptedUrl}
+                  </p>
+                </div>
+
+                <div className="bg-white/5 border border-white/10 rounded-xl p-5 mb-8 text-left">
+                  <p className="text-sm font-medium text-white mb-2">A few things to try:</p>
+                  <ul className="text-sm text-muted-foreground space-y-1.5 list-disc list-inside">
+                    <li>Make sure the post is public (not private, drafts, or for followers only).</li>
+                    <li>Try a different link — e.g. the original creator's post.</li>
+                    <li>Or download the video and upload the file directly (works for clips up to 100MB).</li>
+                  </ul>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                  <Button
+                    size="lg"
+                    onClick={handleStart}
+                    className="h-12 px-6 rounded-xl bg-gradient-to-r from-primary to-accent hover:from-primary/90 hover:to-accent/90 text-white border-0"
+                  >
+                    <RefreshCw className="mr-2 w-4 h-4" /> Try again
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="secondary"
+                    onClick={handleEditLink}
+                    className="h-12 px-6 rounded-xl"
+                  >
+                    <Pencil className="mr-2 w-4 h-4" /> Edit link
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="ghost"
+                    onClick={handleSwitchToFile}
+                    className="h-12 px-6 rounded-xl text-white hover:bg-white/10"
+                  >
+                    <FileUp className="mr-2 w-4 h-4" /> Upload file instead
+                  </Button>
+                </div>
               </div>
             </motion.div>
           )}
