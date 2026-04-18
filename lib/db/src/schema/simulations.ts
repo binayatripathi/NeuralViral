@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, jsonb, pgTable, text, timestamp, varchar, integer } from "drizzle-orm/pg-core";
+import { boolean, index, jsonb, pgTable, text, timestamp, varchar, integer } from "drizzle-orm/pg-core";
 
 export const uploadsTable = pgTable("uploads", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -28,7 +28,10 @@ export const simulationsTable = pgTable("simulations", {
   shareToken: varchar("share_token").default(sql`gen_random_uuid()`),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, (t) => ({
+  // Hot path: dashboard / fingerprint pages list a user's sims by recency.
+  byUserCreated: index("simulations_user_created_idx").on(t.userId, t.createdAt),
+}));
 
 export const simulationResultsTable = pgTable("simulation_results", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -36,7 +39,9 @@ export const simulationResultsTable = pgTable("simulation_results", {
   inferenceMode: varchar("inference_mode").notNull().default("gpu"),
   result: jsonb("result").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  bySimulation: index("simulation_results_sim_idx").on(t.simulationId),
+}));
 
 export const usageEventsTable = pgTable("usage_events", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -44,7 +49,9 @@ export const usageEventsTable = pgTable("usage_events", {
   simulationId: varchar("simulation_id"),
   eventType: varchar("event_type").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  byUserCreated: index("usage_events_user_created_idx").on(t.userId, t.createdAt),
+}));
 
 export type Upload = typeof uploadsTable.$inferSelect;
 export type InsertUpload = typeof uploadsTable.$inferInsert;
@@ -100,7 +107,12 @@ export const publishedVariantsTable = pgTable("published_variants", {
   publishError: text("publish_error"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, (t) => ({
+  // Postiz poller filters by status and orders by lastPolledAt; UI lists
+  // by simulationId. These indexes keep the autoscaled poller cheap.
+  bySimulation: index("published_variants_sim_idx").on(t.simulationId),
+  byUserStatus: index("published_variants_user_status_idx").on(t.userId, t.status),
+}));
 
 export type PublishedVariant = typeof publishedVariantsTable.$inferSelect;
 export type InsertPublishedVariant = typeof publishedVariantsTable.$inferInsert;
@@ -138,7 +150,12 @@ export const generatedVariantsTable = pgTable("generated_variants", {
   errorMessage: text("error_message"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, (t) => ({
+  // Sim detail / variant grid loads filter by simulationId. The user-status
+  // index supports the in-progress lock check (per-user queued/running).
+  bySimulation: index("generated_variants_sim_idx").on(t.simulationId),
+  byUserStatus: index("generated_variants_user_status_idx").on(t.userId, t.status),
+}));
 
 export type GeneratedVariant = typeof generatedVariantsTable.$inferSelect;
 export type InsertGeneratedVariant = typeof generatedVariantsTable.$inferInsert;
@@ -210,7 +227,11 @@ export const abTestsTable = pgTable("ab_tests", {
   postizPostIds: jsonb("postiz_post_ids"), // {variantId: postizPostId} map (Postiz launch result)
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, (t) => ({
+  // The decisions poller scans running tests; the dashboard lists by user.
+  byStatus: index("ab_tests_status_idx").on(t.status),
+  byUserCreated: index("ab_tests_user_created_idx").on(t.userId, t.createdAt),
+}));
 
 export type AbTest = typeof abTestsTable.$inferSelect;
 export type InsertAbTest = typeof abTestsTable.$inferInsert;
@@ -244,6 +265,10 @@ export const rateLimitEventsTable = pgTable("rate_limit_events", {
   userId: varchar("user_id").notNull(),
   action: varchar("action").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  // The limiter counts rows for (userId, action) within a time window —
+  // without this, every rate-limited request scans the table.
+  byUserAction: index("rate_limit_events_user_action_created_idx").on(t.userId, t.action, t.createdAt),
+}));
 
 export type RateLimitEvent = typeof rateLimitEventsTable.$inferSelect;

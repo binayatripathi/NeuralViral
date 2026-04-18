@@ -94,10 +94,11 @@ abTestsRouter.post("/ab-tests", async (req: Request, res: Response) => {
     }
   }
 
-  // Charge credits for the A/B launch up front. Refund on any subsequent
-  // hard failure before the row is persisted so the user is not billed for
-  // an unservicable request. Using debitCredits keeps the same atomic
-  // balance check as Veo3 so concurrent requests cannot overdraw.
+  // Charge credits up-front (atomic) BEFORE any external Postiz side-effects
+  // so a user without a sufficient balance can't trigger publishing. The
+  // debit itself is atomic via a conditional UPDATE — concurrent requests
+  // cannot overdraw. If anything past this point fails before the abTest
+  // row is persisted, we refund in the catch handler below.
   const cost = abTestCreditCost(challengerIds.length);
   const balance = await debitCredits(req.user!.id, cost);
   if (balance === null) {
@@ -187,7 +188,8 @@ abTestsRouter.post("/ab-tests", async (req: Request, res: Response) => {
       })
       .returning();
   } catch (err) {
-    // Persist failed — refund the credits we already debited.
+    // Persist failed — refund the credits we already debited so the user
+    // isn't billed for a row that doesn't exist.
     try { await creditCredits(req.user!.id, cost); } catch (refundErr) {
       console.error("[abTests] Refund-on-create-failure failed:", refundErr);
     }

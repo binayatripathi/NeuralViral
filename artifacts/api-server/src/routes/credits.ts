@@ -83,15 +83,31 @@ creditsRouter.post("/credits/checkout", async (req: Request, res: Response) => {
   }
 });
 
+// Drizzle's `db` and the transaction handle passed to `db.transaction(...)`
+// share the `.update` method we use here, so callers can run the debit
+// alongside their downstream writes in a single transaction (preventing
+// partial charges on mid-write crashes). The `Parameters<...>` chain
+// extracts the transaction handle's type without us having to import the
+// node-pg-specific class name.
+type DbTxn = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type DbExecutor = typeof db | DbTxn;
+
 /**
  * Atomically debit a user's credit balance. Returns the new balance, or null
  * if there were insufficient funds (in which case nothing is changed).
+ *
+ * Pass a transaction handle when the caller wants the debit to be rolled
+ * back if a subsequent write fails.
  */
-export async function debitCredits(userId: string, amount: number): Promise<number | null> {
+export async function debitCredits(
+  userId: string,
+  amount: number,
+  exec: DbExecutor = db,
+): Promise<number | null> {
   if (await isUnlimitedUserId(userId)) {
     return UNLIMITED_BALANCE_SENTINEL;
   }
-  const result = await db
+  const result = await exec
     .update(usersTable)
     .set({ improvementCreditsBalance: sql`${usersTable.improvementCreditsBalance} - ${amount}` })
     .where(sql`${usersTable.id} = ${userId} AND ${usersTable.improvementCreditsBalance} >= ${amount}`)
@@ -103,8 +119,12 @@ export async function debitCredits(userId: string, amount: number): Promise<numb
 /**
  * Add credits to a user's balance.
  */
-export async function creditCredits(userId: string, amount: number): Promise<void> {
-  await db
+export async function creditCredits(
+  userId: string,
+  amount: number,
+  exec: DbExecutor = db,
+): Promise<void> {
+  await exec
     .update(usersTable)
     .set({ improvementCreditsBalance: sql`${usersTable.improvementCreditsBalance} + ${amount}` })
     .where(eq(usersTable.id, userId));

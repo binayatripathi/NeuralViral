@@ -10,13 +10,20 @@ import { fingerprintRouter } from "./fingerprint";
 import { abTestsRouter, pollAbTestDecisions } from "./abTests";
 import { db, simulationsTable, uploadsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { buildStoragePlaybackUrl } from "../lib/objectStorage";
+import { buildStoragePlaybackUrl, ObjectStorageService } from "../lib/objectStorage";
+import { logger } from "../lib/logger";
+import { csrfTokenHandler } from "../middlewares/csrf";
 
 const router: IRouter = Router();
 
 router.get("/healthz", (_req, res) => {
   res.json({ status: "ok" });
 });
+
+// CSRF token issuance — the SPA calls this once at startup (and again on a
+// 403/EBADCSRFTOKEN) to refresh the double-submit token. The handler sets
+// the signed cookie and returns the token body.
+router.get("/csrf-token", csrfTokenHandler);
 
 router.use("/auth", authRouter);
 router.use("/mobile-auth", (req, res, next) => {
@@ -212,20 +219,73 @@ router.get("/simulations/:id/status", async (req: Request, res: Response) => {
 });
 
 // Background pollers — guarded by Postgres advisory locks so only one
-// autoscale instance runs each poller per tick. If the lock isn't acquired,
-// we silently skip and try again next interval.
+// autoscale instance runs each poller per tick AND a per-process
+// `inFlight` flag so a single tick can never overlap with itself if the
+// previous run hasn't returned yet (e.g. slow Postiz API). When skipped
+// we log at debug to avoid noisy warnings on every tick.
 import { runWithAdvisoryLock } from "../lib/advisoryLock";
 
+function makeReentrantInterval(
+  name: string,
+  lockKey: string,
+  intervalMs: number,
+  task: () => Promise<unknown>,
+): void {
+  let inFlight = false;
+  setInterval(() => {
+    if (inFlight) {
+      logger.debug({ poller: name }, "Skipping tick — previous run still in flight");
+      return;
+    }
+    inFlight = true;
+    runWithAdvisoryLock(lockKey, task)
+      .catch((err) => logger.error({ err, poller: name }, "Poller tick failed"))
+      .finally(() => {
+        inFlight = false;
+      });
+  }, intervalMs);
+}
+
 const POLL_INTERVAL_MS = 15 * 60 * 1000;
-setInterval(() => {
-  runWithAdvisoryLock("neuralviral.postiz_poller", () => pollPublishedPosts())
-    .catch((err) => console.error("[PostizPoller] Interval error:", err));
-}, POLL_INTERVAL_MS);
+makeReentrantInterval(
+  "PostizPoller",
+  "neuralviral.postiz_poller",
+  POLL_INTERVAL_MS,
+  () => pollPublishedPosts(),
+);
 
 const AB_POLL_MS = 10 * 60 * 1000;
-setInterval(() => {
-  runWithAdvisoryLock("neuralviral.abtest_poller", () => pollAbTestDecisions())
-    .catch((err) => console.error("[AbTestPoller] Interval error:", err));
-}, AB_POLL_MS);
+makeReentrantInterval(
+  "AbTestPoller",
+  "neuralviral.abtest_poller",
+  AB_POLL_MS,
+  () => pollAbTestDecisions(),
+);
+
+// Storage cleanup: delete public `social-frames/*` JPEG thumbnails older
+// than 14 days. Each social-video review writes a fresh batch and those
+// thumbnails are only used by the current sim — left alone they would
+// grow the public bucket without bound.
+const STORAGE_CLEANUP_MS = 6 * 60 * 60 * 1000; // every 6h
+const FRAME_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+const storageService = new ObjectStorageService();
+makeReentrantInterval(
+  "PublicFrameCleanup",
+  "neuralviral.public_frame_cleanup",
+  STORAGE_CLEANUP_MS,
+  async () => {
+    try {
+      const deleted = await storageService.pruneOldPublicAssets({
+        subpathPrefix: "social-frames",
+        olderThanMs: FRAME_TTL_MS,
+      });
+      if (deleted > 0) {
+        logger.info({ deleted }, "[PublicFrameCleanup] Deleted stale frame thumbnails");
+      }
+    } catch (err) {
+      logger.warn({ err }, "[PublicFrameCleanup] Skipped — storage not configured or unreachable");
+    }
+  },
+);
 
 export default router;

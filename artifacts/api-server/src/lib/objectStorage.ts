@@ -231,6 +231,46 @@ export class ObjectStorageService {
     return `/api/storage/public-objects/${cleaned}`;
   }
 
+  /**
+   * Delete public-bucket objects under the given subpath prefix that are
+   * older than `olderThanMs`. Used by the scheduled cleanup poller to
+   * keep `social-frames/*` (per-batch JPEG thumbnails) from growing
+   * unbounded — every social-video review uploads a new batch and the
+   * frames are only used by the current sim's UI.
+   *
+   * Returns the number of objects deleted.
+   */
+  async pruneOldPublicAssets(opts: {
+    subpathPrefix: string;
+    olderThanMs: number;
+  }): Promise<number> {
+    const cleanedPrefix = opts.subpathPrefix.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!cleanedPrefix) {
+      throw new Error("pruneOldPublicAssets: subpathPrefix is required");
+    }
+    const searchPath = this.getPublicObjectSearchPaths()[0];
+    const fullPrefix = `${searchPath}/${cleanedPrefix}/`;
+    const { bucketName, objectName: prefix } = parseObjectPath(fullPrefix);
+    const bucket = objectStorageClient.bucket(bucketName);
+    const [files] = await bucket.getFiles({ prefix });
+    const cutoff = Date.now() - opts.olderThanMs;
+    let deleted = 0;
+    for (const file of files) {
+      const updated = file.metadata?.updated
+        ? new Date(file.metadata.updated as string).getTime()
+        : 0;
+      if (updated > 0 && updated < cutoff) {
+        try {
+          await file.delete();
+          deleted++;
+        } catch {
+          // best-effort; another instance may have deleted it concurrently.
+        }
+      }
+    }
+    return deleted;
+  }
+
   async canAccessObjectEntity({
     userId,
     objectFile,

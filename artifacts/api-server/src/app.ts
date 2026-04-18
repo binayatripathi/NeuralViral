@@ -1,13 +1,27 @@
-import express, { type Express, type Request, type Response } from "express";
+import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
+import helmet from "helmet";
 import pinoHttp from "pino-http";
 import cookieParser from "cookie-parser";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { WebhookHandlers } from "./webhookHandlers";
 import { authMiddleware } from "./middlewares/authMiddleware";
+import { csrfGuard } from "./middlewares/csrf";
 
 const app: Express = express();
+
+// Security headers. We disable contentSecurityPolicy here because the SPA
+// is served by a separate static artifact — wiring CSP from the API would
+// be ineffective. crossOriginResourcePolicy is set to "cross-origin" so
+// the browser can pull /api/storage/* assets from the SPA origin.
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    crossOriginEmbedderPolicy: false,
+  }),
+);
 
 app.use(
   pinoHttp({
@@ -52,7 +66,12 @@ app.use(cors({
     if (allowed) {
       callback(null, true);
     } else {
-      callback(new Error(`CORS: origin not allowed — ${origin}`));
+      // Deny by omitting the CORS headers (the browser will block).
+      // Don't throw — that turns into a 500 and pollutes logs for what
+      // is just a normal cross-origin denial. Server-to-server requests
+      // (no Origin) still work because we early-allow above.
+      logger.warn({ origin }, "CORS: origin not allowed");
+      callback(null, false);
     }
   },
   credentials: true,
@@ -85,6 +104,21 @@ app.use(cookieParser());
 // Auth middleware — populates req.user from session cookie
 app.use(authMiddleware);
 
+// CSRF guard for state-changing cookie-authenticated routes. Runs after
+// auth so we know whether a session cookie is present, but before the
+// router so handlers never see a forged request.
+app.use(csrfGuard);
+
 app.use("/api", router);
+
+// Last-resort error handler. Express 5 forwards async-throws here. We
+// log with full context but only return a generic message to clients so
+// internal URLs / stack traces never leak in production responses.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
+  logger.error({ err, url: req.url, method: req.method }, "Unhandled route error");
+  if (res.headersSent) return;
+  res.status(500).json({ error: "Internal server error" });
+});
 
 export default app;

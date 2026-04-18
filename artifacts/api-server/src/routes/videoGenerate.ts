@@ -817,26 +817,17 @@ videoGenerateRouter.post(
       prompts?: string[];
     };
 
-    // Charge 2 improvement credits (one per Veo3 variant). Atomic debit:
-    // returns null if balance is insufficient, in which case nothing is charged.
-    const newBalance = await debitCredits(req.user!.id, 2);
-    if (newBalance === null) {
-      res.status(402).json({
-        error:
-          "Not enough improvement credits. Each Veo3 variant costs 1 credit (2 generated per Improve action).",
-        code: "INSUFFICIENT_CREDITS",
-      });
-      return;
-    }
-
-    // Per-user generation lock: atomically check for in-progress work and
-    // reserve new queued rows within a single DB transaction. This prevents race
-    // conditions from two simultaneous requests both passing the lock check.
+    // Per-user generation lock + atomic credit debit: check balance, debit,
+    // acquire the lock, and reserve queued rows in a single DB transaction so
+    // a mid-write crash can never leave a user partially charged. Two
+    // concurrent requests can't both pass the lock check, and an
+    // insufficient-balance request never debits.
     const userId = req.user!.id;
 
     // Outer-scope variables populated inside the transaction and used below
     let insertedIds: string[] = [];
     let lockBlocked = false;
+    let insufficientCredits = false;
     // Sim data extracted inside transaction and reused in the generation flow
     let txSimResult: Record<string, unknown> | null = null;
     let txSuggestion: { rank: number; description: string; score: number; improvements: string[] } | null = null;
@@ -858,6 +849,8 @@ videoGenerateRouter.post(
         }
 
         // Inside the lock: check for any in-progress rows for this user
+        // BEFORE debiting credits — otherwise a 409 would still commit the
+        // debit and silently charge the user for a rejected request.
         const inProgress = await tx
           .select({ id: generatedVariantsTable.id })
           .from(generatedVariantsTable)
@@ -868,7 +861,20 @@ videoGenerateRouter.post(
 
         if (inProgress.length > 0) {
           lockBlocked = true;
-          return;
+          // Throw so the transaction rolls back cleanly. We haven't done
+          // any writes yet, but throwing keeps the early-exit path
+          // explicit and prevents future writes-before-this-check from
+          // accidentally committing.
+          throw new Error("LOCK_BLOCKED");
+        }
+
+        // Atomic debit inside the transaction. Returns null on insufficient
+        // funds, in which case the whole transaction is rolled back and
+        // nothing is charged.
+        const newBalance = await debitCredits(userId, 2, tx);  // tx is a valid DbExecutor
+        if (newBalance === null) {
+          insufficientCredits = true;
+          throw new Error("INSUFFICIENT_CREDITS");
         }
 
         // Fetch simulation within the transaction
@@ -927,23 +933,34 @@ videoGenerateRouter.post(
         }
       });
     } catch (txErr) {
-      // Refund the credits we debited above — generation never started.
-      await creditCredits(req.user!.id, 2);
+      // Transaction rolled back — debit (if it happened) was reverted.
       const msg = txErr instanceof Error ? txErr.message : String(txErr);
-      if (msg === "SIM_NOT_FOUND") {
-        res.status(404).json({ error: "Simulation not found" });
+      if (insufficientCredits) {
+        res.status(402).json({
+          error:
+            "Not enough improvement credits. Each Veo3 variant costs 1 credit (2 generated per Improve action).",
+          code: "INSUFFICIENT_CREDITS",
+        });
         return;
       }
-      if (msg === "BAD_SUGGESTION_INDEX") {
-        res.status(400).json({ error: "Suggestion index out of range" });
-        return;
+      // LOCK_BLOCKED is the only non-error rollback path — fall through to
+      // the `if (lockBlocked)` 409 response below. Everything else is a real
+      // failure that needs to be surfaced.
+      if (!(lockBlocked || msg === "LOCK_BLOCKED")) {
+        if (msg === "SIM_NOT_FOUND") {
+          res.status(404).json({ error: "Simulation not found" });
+          return;
+        }
+        if (msg === "BAD_SUGGESTION_INDEX") {
+          res.status(400).json({ error: "Suggestion index out of range" });
+          return;
+        }
+        throw txErr;
       }
-      throw txErr;
     }
 
     if (lockBlocked) {
-      // Refund — we never queued any rows.
-      await creditCredits(req.user!.id, 2);
+      // Lock not acquired → tx rolled back, nothing was debited.
       res.status(409).json({
         error: "A video generation is already in progress — please wait for it to finish",
         code: "GENERATION_IN_PROGRESS",

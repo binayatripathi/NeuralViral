@@ -159,32 +159,38 @@ export async function markSimulationAsWinner(
     mergedCurve = existingCurve as { duration_s: number; regions: Record<string, number[]> };
   }
 
-  await db
-    .insert(winningFingerprintsTable)
-    .values({
-      userId,
-      regionVector,
-      avgNeuralViralityScore: avgScore,
-      sampleCount,
-      lastWinnerSimulationId: simulationId,
-      activationCurve: mergedCurve,
-    })
-    .onConflictDoUpdate({
-      target: winningFingerprintsTable.userId,
-      set: {
+  // Wrap both writes in a single transaction so a crash between the
+  // fingerprint upsert and the simulation flip can never leave the user's
+  // running mean updated for a sim that isn't recorded as a winner (which
+  // would let the same sim be marked twice and double-counted).
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(winningFingerprintsTable)
+      .values({
+        userId,
         regionVector,
         avgNeuralViralityScore: avgScore,
         sampleCount,
         lastWinnerSimulationId: simulationId,
         activationCurve: mergedCurve,
-        updatedAt: new Date(),
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: winningFingerprintsTable.userId,
+        set: {
+          regionVector,
+          avgNeuralViralityScore: avgScore,
+          sampleCount,
+          lastWinnerSimulationId: simulationId,
+          activationCurve: mergedCurve,
+          updatedAt: new Date(),
+        },
+      });
 
-  await db
-    .update(simulationsTable)
-    .set({ isWinner: true })
-    .where(eq(simulationsTable.id, simulationId));
+    await tx
+      .update(simulationsTable)
+      .set({ isWinner: true })
+      .where(eq(simulationsTable.id, simulationId));
+  });
 
   return {
     ok: true,
