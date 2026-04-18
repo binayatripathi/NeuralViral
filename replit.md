@@ -110,7 +110,11 @@ Exceeding a limit returns `HTTP 429` with a `Retry-After` header.
 
 ### Required production environment variables
 
-Set these in **Deployments → Secrets** before clicking Publish.
+The variables below are needed by the deployed app. **Anything in the
+"shared" environment scope is automatically inherited by production — do
+NOT mirror those into Deployments → Secrets.** Only the values that are
+not already in shared scope (notably the live Stripe keys) need to be
+added explicitly to **Deployments → Secrets** before clicking Publish.
 
 | Variable | Description |
 |----------|-------------|
@@ -123,18 +127,28 @@ Set these in **Deployments → Secrets** before clicking Publish.
 | `AI_INTEGRATIONS_OPENAI_API_KEY` | OpenAI proxy key for prompt building & re-scoring. |
 | `GOOGLE_AI_STUDIO_API_KEY` | Google AI key used for Veo3 video generation. |
 | `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | Modal Labs auth token for the GPU Modal endpoints. |
-| `TRIBE_ENDPOINT_URL` | Modal endpoint for TRIBE v2 inference. |
+| `HF_TOKEN` | HuggingFace token used inside Modal containers to download gated models (`facebook/tribev2`, `meta-llama/Llama-3.2-3B`). Both gated repos must be approved for the token's account or TRIBE will return HTTP 500. |
+| `CSRF_SECRET` | Random 32+ byte secret used to HMAC double-submit CSRF tokens. |
+| `TRIBE_ENDPOINT_URL` | Modal endpoint for TRIBE v2 inference (host: `binayatripathi--neuralviral-tribe-predict.modal.run`). |
 | `TRIBE_HEALTH_URL` | Modal health probe for the GPU status banner. |
-| `MIROFISH_ENDPOINT_URL` | Modal endpoint for MiroFish swarm sim. |
+| `MIROFISH_ENDPOINT_URL` | Modal endpoint for MiroFish swarm sim (host: `binayatripathi--neuralviral-mirofish-predict.modal.run`). |
 | `MIROFISH_HEALTH_URL` | Modal health probe. |
-| `AUTORESEARCH_ENDPOINT_URL` | Modal endpoint for AutoResearch optimisation. |
+| `AUTORESEARCH_ENDPOINT_URL` | Modal endpoint for AutoResearch optimisation (host: `binayatripathi--neuralviral-autoresearch-predict.modal.run`). |
 | `AUTORESEARCH_HEALTH_URL` | Modal health probe. |
+
 | `PRIVATE_OBJECT_DIR` | Object-storage path for private uploads/videos (e.g. `/<bucket>/private`). |
 | `PUBLIC_OBJECT_SEARCH_PATHS` | Comma-separated public object paths. |
 | `STRIPE_SECRET_KEY` | Stripe secret key (live mode for production). |
 | `STRIPE_PUBLISHABLE_KEY` | Stripe publishable key (live mode for production). |
 | `STRIPE_WEBHOOK_SECRET` | Endpoint signing secret for `/api/stripe/webhook`. |
 | `PORT` | Set automatically by Autoscale. |
+
+> **Secret posture (current):** All Modal/HF tokens, endpoint URLs, plus
+> `STATE_SIGNING_SECRET` and `CSRF_SECRET` are stored in the **shared**
+> environment scope, so both dev and prod inherit them automatically — no
+> separate Deployments → Secrets mirroring needed for these. Stripe live
+> keys must still be added to the **production** scope before enabling paid
+> Improve / credit purchases.
 
 ### Smoke test (after each deploy)
 

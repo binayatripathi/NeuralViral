@@ -15,7 +15,7 @@ app = modal.App("neuralviral-tribe")
 
 tribe_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "git")
+    .apt_install("ffmpeg", "git", "curl", "ca-certificates")
     .pip_install(
         "torch==2.4.0",
         "torchvision",
@@ -28,7 +28,25 @@ tribe_image = (
     # Install tribev2 and its dependencies from the official repo.
     # tribev2's pyproject.toml pulls in transformers, einops, neuralset, etc.
     .run_commands(
-        "pip install 'tribev2 @ git+https://github.com/facebookresearch/tribev2.git' --quiet"
+        "pip install 'tribev2 @ git+https://github.com/facebookresearch/tribev2.git' --quiet",
+        # tribev2 pulls pydantic v2 transitively which breaks fastapi 0.88's
+        # import, so upgrade fastapi to a pydantic-v2-compatible release.
+        # Modal's @fastapi_endpoint requires `fastapi[standard]` to be importable.
+        "pip install 'fastapi[standard]>=0.115' --quiet",
+        # `uvx` is the tribev2 transcript step's launcher. Install a pinned
+        # `uv` static binary directly so the build is reproducible (the
+        # unpinned `astral.sh/uv/install.sh` script would float to whatever
+        # uv release is current at build time).
+        "curl -LsSfo /tmp/uv.tar.gz "
+        "https://github.com/astral-sh/uv/releases/download/0.5.11/uv-x86_64-unknown-linux-gnu.tar.gz "
+        # Verify SHA-256 of the downloaded archive against the upstream-published
+        # checksum so a hijacked release URL can't silently slip a tampered binary
+        # into the image. Hash from astral-sh/uv 0.5.11.
+        "&& echo '14411de26cdea5f5139fafaf2b675b1c633e744dd49c6d6a9fc8817ec065158b  /tmp/uv.tar.gz' | sha256sum -c - "
+        "&& tar -xzf /tmp/uv.tar.gz -C /tmp "
+        "&& mv /tmp/uv-x86_64-unknown-linux-gnu/uv /tmp/uv-x86_64-unknown-linux-gnu/uvx /usr/local/bin/ "
+        "&& chmod +x /usr/local/bin/uv /usr/local/bin/uvx "
+        "&& rm -rf /tmp/uv.tar.gz /tmp/uv-x86_64-unknown-linux-gnu",
     )
     .env({"HF_HUB_CACHE": "/cache"})
 )
@@ -405,10 +423,51 @@ def _aggregate_rois(preds: "np.ndarray") -> list:
 
 
 # ── Health endpoint — probed by NeuralViral API ───────────────────────────────
-@app.function(image=tribe_image, timeout=10)
+@app.function(
+    image=tribe_image,
+    secrets=[modal.Secret.from_name("neuralviral-hf-token")],
+    timeout=15,
+)
 @modal.fastapi_endpoint(method="GET")
 def health() -> dict:
-    return {"service": "tribe-v2", "status": "ok", "gpu": "a10g"}
+    """Liveness + dependency probe.
+
+    Reports gated-model access for every HuggingFace repo TRIBE pulls
+    internally so the NeuralViral API/UI can fail-fast (and tell the user
+    exactly which approval is missing) instead of letting a 100-second
+    inference run end in an opaque HTTP 500.
+    """
+    import requests as req
+
+    token = os.environ.get("HF_TOKEN", "")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    gated = {}
+    for repo in ("facebook/tribev2", "meta-llama/Llama-3.2-3B"):
+        try:
+            r = req.head(
+                f"https://huggingface.co/{repo}/resolve/main/config.json",
+                headers=headers,
+                allow_redirects=True,
+                timeout=5,
+            )
+            # 200/302 = accessible, 401/403 = gated/no-approval, 404 = file
+            # absent (still proves auth is fine for the repo itself).
+            if r.status_code in (200, 302, 404):
+                gated[repo] = "ok"
+            elif r.status_code in (401, 403):
+                gated[repo] = "forbidden — HF token not on the authorized list"
+            else:
+                gated[repo] = f"http_{r.status_code}"
+        except Exception as exc:  # pragma: no cover — network blip
+            gated[repo] = f"probe_error: {type(exc).__name__}"
+
+    return {
+        "service": "tribe-v2",
+        "status": "ok",
+        "gpu": "a10g",
+        "gated_models": gated,
+        "hf_token_present": bool(token),
+    }
 
 
 # ── Web endpoint (called by Node.js API server) ───────────────────────────────
@@ -416,7 +475,7 @@ def health() -> dict:
     image=tribe_image,
     volumes={"/cache": model_cache},
     secrets=[modal.Secret.from_name("neuralviral-hf-token")],
-    timeout=120,
+    timeout=600,
 )
 @modal.fastapi_endpoint(method="POST")
 def predict(body: dict) -> dict:

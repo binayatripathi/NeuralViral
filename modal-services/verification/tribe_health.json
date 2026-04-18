@@ -1,0 +1,1 @@
+{"service":"tribe-v2","status":"ok","gpu":"a10g","gated_models":{"facebook/tribev2":"ok","meta-llama/Llama-3.2-3B":"ok"},"hf_token_present":true}

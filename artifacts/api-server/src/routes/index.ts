@@ -109,24 +109,49 @@ router.get("/gpu-status", async (_req: Request, res: Response) => {
     return;
   }
 
-  const probeUrl =
-    process.env.TRIBE_HEALTH_URL ?? process.env.TRIBE_ENDPOINT_URL ?? null;
+  // Probe all three Modal services in parallel. Aggregate availability
+  // is only `true` when every service responds OK — a single offline
+  // dependency would still 500 the brain-review pipeline, so the UI
+  // banner needs to reflect that honestly.
+  const probes: Array<{ name: string; url: string | undefined }> = [
+    { name: "tribe", url: process.env.TRIBE_HEALTH_URL ?? process.env.TRIBE_ENDPOINT_URL },
+    { name: "mirofish", url: process.env.MIROFISH_HEALTH_URL ?? process.env.MIROFISH_ENDPOINT_URL },
+    {
+      name: "autoresearch",
+      url: process.env.AUTORESEARCH_HEALTH_URL ?? process.env.AUTORESEARCH_ENDPOINT_URL,
+    },
+  ];
 
-  try {
-    const resp = await fetch(probeUrl!, { signal: AbortSignal.timeout(5000) });
-    res.json({
-      available: resp.ok,
-      mode: "gpu",
-      provider: resp.ok ? "Modal Labs" : "Modal Labs (unhealthy)",
-    });
-  } catch {
-    res.json({
-      available: false,
-      mode: "gpu",
-      provider: "Modal Labs (offline/cold-start)",
-      message: "GPU temporarily unavailable — TRIBE v2 cold-start in progress.",
-    });
+  const results = await Promise.all(
+    probes.map(async ({ name, url }) => {
+      if (!url) return { name, ok: false, reason: "no_url" as const };
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        return { name, ok: r.ok, status: r.status };
+      } catch {
+        return { name, ok: false, reason: "offline" as const };
+      }
+    }),
+  );
+
+  const allOk = results.every((r) => r.ok);
+  const services = Object.fromEntries(
+    results.map((r) => [r.name, { ok: r.ok, ...("reason" in r ? { reason: r.reason } : {}) }]),
+  );
+
+  if (allOk) {
+    res.json({ available: true, mode: "gpu", provider: "Modal Labs", services });
+    return;
   }
+
+  const offline = results.filter((r) => !r.ok).map((r) => r.name);
+  res.json({
+    available: false,
+    mode: "gpu",
+    provider: "Modal Labs (degraded)",
+    message: `GPU temporarily unavailable — ${offline.join(", ")} cold-start or offline.`,
+    services,
+  });
 });
 
 // SSE: live simulation status stream

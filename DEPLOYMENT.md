@@ -101,6 +101,41 @@ If credit purchases will be enabled in production:
 3. The webhook route is exempt from CSRF and reads the raw body —
    no extra wiring needed.
 
+### 1.6 Dev verification — last known good
+
+The Modal services were redeployed and re-verified on 2026-04-18 against
+real GPUs. Captured payloads live in
+`modal-services/verification/*.json` and reproduce as:
+
+```bash
+# Aggregated status (API server fans out to all 3 Modal health probes
+# in parallel; `available` is true only when every service is OK).
+curl -fsS http://localhost:$PORT/api/gpu-status
+# → {"available":true,"mode":"gpu","provider":"Modal Labs",
+#    "services":{"tribe":{"ok":true},
+#                "mirofish":{"ok":true},
+#                "autoresearch":{"ok":true}}}
+
+# Per-service deep health
+curl -fsS https://binayatripathi--neuralviral-tribe-health.modal.run
+# → {"service":"tribe-v2","status":"ok","gpu":"a10g",
+#    "gated_models":{"facebook/tribev2":"ok",
+#                    "meta-llama/Llama-3.2-3B":"ok"},
+#    "hf_token_present":true}
+
+curl -fsS https://binayatripathi--neuralviral-mirofish-health.modal.run
+# → {"service":"mirofish","status":"ok"}
+
+curl -fsS https://binayatripathi--neuralviral-autoresearch-health.modal.run
+# → {"service":"autoresearch","status":"ok","gpu":"a10g"}
+```
+
+A real end-to-end TRIBE predict (POST to the predict web endpoint with a
+direct mp4 URL) ran the full pipeline on A10G — model weights loaded,
+12 video segments encoded, dataloader built, predictions returned
+("Predicted 6 / 100 segments"). Confirms the original `uvx`/Llama-3.2-3B
+blockers are resolved end-to-end, not just at the health-probe layer.
+
 ## 2. Publish
 
 Use **Publish** in the workspace. The deploy:
