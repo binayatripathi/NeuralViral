@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { db, usersTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { getUncachableStripeClient } from "../stripeClient";
+import { isUnlimitedEmail, isUnlimitedUserId, UNLIMITED_BALANCE_SENTINEL } from "../lib/devUsers";
 
 export const creditsRouter = Router();
 
@@ -18,6 +19,10 @@ export const CREDIT_PACKS: Record<string, { credits: number; amountCents: number
 creditsRouter.get("/credits", async (req: Request, res: Response) => {
   if (!req.isAuthenticated()) {
     res.json({ balance: 0, packs: CREDIT_PACKS });
+    return;
+  }
+  if (isUnlimitedEmail(req.user.email)) {
+    res.json({ balance: UNLIMITED_BALANCE_SENTINEL, packs: CREDIT_PACKS, unlimited: true });
     return;
   }
   const [user] = await db
@@ -83,6 +88,9 @@ creditsRouter.post("/credits/checkout", async (req: Request, res: Response) => {
  * if there were insufficient funds (in which case nothing is changed).
  */
 export async function debitCredits(userId: string, amount: number): Promise<number | null> {
+  if (await isUnlimitedUserId(userId)) {
+    return UNLIMITED_BALANCE_SENTINEL;
+  }
   const result = await db
     .update(usersTable)
     .set({ improvementCreditsBalance: sql`${usersTable.improvementCreditsBalance} - ${amount}` })

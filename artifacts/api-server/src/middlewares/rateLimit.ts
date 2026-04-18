@@ -1,6 +1,7 @@
 import { type Request, type Response, type NextFunction } from "express";
 import { db, rateLimitEventsTable, usersTable } from "@workspace/db";
 import { eq, and, gte, sql } from "drizzle-orm";
+import { isUnlimitedEmail } from "../lib/devUsers";
 
 export interface RateLimitConfig {
   action: string;
@@ -37,6 +38,10 @@ export function rateLimit(cfg: RateLimitConfig) {
     next: NextFunction,
   ): Promise<void> {
     if (!req.isAuthenticated()) {
+      next();
+      return;
+    }
+    if (isUnlimitedEmail(req.user.email)) {
       next();
       return;
     }
