@@ -300,6 +300,134 @@ export async function resolveSocialVideoUrl(rawUrl: string): Promise<ResolvedSoc
   }
 }
 
+// ─── Frame thumbnail extraction ──────────────────────────────────────────────
+
+export interface VideoFrameThumbnail {
+  /** Time offset (seconds) into the original video. */
+  t: number;
+  /** Inline JPEG data URI — small enough to embed directly in result JSON. */
+  dataUri: string;
+}
+
+function spawnBinary(
+  bin: string,
+  args: string[],
+  timeoutMs: number,
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      reject(new Error(`${bin} timed out`));
+    }, timeoutMs);
+    child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, stderr, code: code ?? -1 });
+    });
+  });
+}
+
+async function probeDurationSec(filePath: string): Promise<number | null> {
+  try {
+    const { stdout, code } = await spawnBinary(
+      "ffprobe",
+      [
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        filePath,
+      ],
+      10_000,
+    );
+    if (code !== 0) return null;
+    const n = parseFloat(stdout.trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generate a small set of evenly-spaced frame thumbnails (JPEG data URIs)
+ * from an in-memory video buffer. Used to render a "filmstrip" companion to
+ * the brain map for social-platform links that aren't directly <video>-playable.
+ *
+ * Best-effort: returns `[]` on any ffmpeg/ffprobe failure rather than throwing,
+ * so a missing strip never breaks the simulation.
+ */
+export async function extractFrameThumbnails(
+  videoBytes: Buffer,
+  opts: { count?: number; durationHintSec?: number | null } = {},
+): Promise<VideoFrameThumbnail[]> {
+  const count = Math.max(2, Math.min(12, opts.count ?? 10));
+  const tmpDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), `nv-frames-${crypto.randomBytes(4).toString("hex")}-`),
+  );
+  const inPath = path.join(tmpDir, "in.mp4");
+  try {
+    await fs.promises.writeFile(inPath, videoBytes);
+    let duration = opts.durationHintSec && opts.durationHintSec > 0 ? opts.durationHintSec : null;
+    if (!duration) duration = await probeDurationSec(inPath);
+    if (!duration || duration <= 0) return [];
+
+    const times: number[] = [];
+    for (let i = 0; i < count; i++) {
+      // Center each frame in its bucket so the first/last aren't black/blank.
+      times.push(((i + 0.5) / count) * duration);
+    }
+
+    const frames: VideoFrameThumbnail[] = [];
+    for (let i = 0; i < times.length; i++) {
+      const outPath = path.join(tmpDir, `f${i}.jpg`);
+      try {
+        // -ss before -i = fast (input-side) seek. Acceptable accuracy for thumbnails.
+        const { code } = await spawnBinary(
+          "ffmpeg",
+          [
+            "-y", "-loglevel", "error",
+            "-ss", times[i].toFixed(3),
+            "-i", inPath,
+            "-frames:v", "1",
+            "-vf", "scale=200:-2",
+            "-q:v", "5",
+            outPath,
+          ],
+          15_000,
+        );
+        if (code !== 0) continue;
+        const buf = await fs.promises.readFile(outPath);
+        if (buf.length === 0) continue;
+        frames.push({
+          t: Math.round(times[i] * 1000) / 1000,
+          dataUri: `data:image/jpeg;base64,${buf.toString("base64")}`,
+        });
+      } catch {
+        /* skip this frame */
+      }
+    }
+    return frames;
+  } catch {
+    return [];
+  } finally {
+    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function mapYtDlpError(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower.includes("100mb") || lower.includes("max-filesize") || lower.includes("file is larger")) {

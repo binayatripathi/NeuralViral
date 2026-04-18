@@ -20,8 +20,10 @@ import {
   SOCIAL_VIDEO_MAX_BYTES,
   isSupportedSocialVideoUrl,
   resolveSocialVideoUrl,
+  extractFrameThumbnails,
+  type VideoFrameThumbnail,
 } from "../lib/socialVideoExtractor";
-import { getCachedVideoBase64, setCachedVideoBase64 } from "../lib/videoBytesCache";
+import { getCachedVideo, setCachedVideo } from "../lib/videoBytesCache";
 import { computeFingerprintSimilarity, getUserFingerprint } from "../lib/fingerprint";
 
 export const simulateRouter = Router();
@@ -575,17 +577,29 @@ async function streamUrlToBase64(url: string, maxBytes: number, timeoutMs: numbe
   }
 }
 
-async function prefetchUrlAsBase64(url: string | null, contentType: string): Promise<string | null> {
-  if (!url) return null;
+interface PrefetchedMedia {
+  base64: string | null;
+  /** Inline thumbnails extracted from a social video URL — null otherwise. */
+  socialVideoFrames: VideoFrameThumbnail[] | null;
+}
+
+async function prefetchUrlAsBase64(
+  url: string | null,
+  contentType: string,
+): Promise<PrefetchedMedia> {
+  if (!url) return { base64: null, socialVideoFrames: null };
 
   if (contentType === "text") {
     try {
       const { scrapeBusinessContext: scrape } = await import("../lib/urlScraper");
       const ctx = await scrape(url);
       const text = ctx.businessSummary || ctx.bodyTextSnippet || url;
-      return Buffer.from(text, "utf8").toString("base64");
+      return {
+        base64: Buffer.from(text, "utf8").toString("base64"),
+        socialVideoFrames: null,
+      };
     } catch {
-      return null;
+      return { base64: null, socialVideoFrames: null };
     }
   }
 
@@ -594,17 +608,19 @@ async function prefetchUrlAsBase64(url: string | null, contentType: string): Pro
   // error to the UI instead of silently falling back to page scraping.
   if (contentType === "video" && isSupportedSocialVideoUrl(url)) {
     // Short-lived cache: if a user re-runs a review on the same link within
-    // the TTL, reuse the previously fetched bytes instead of shelling out to
-    // yt-dlp + redownloading up to 100MB.
-    const cached = getCachedVideoBase64(url);
-    if (cached) return cached;
+    // the TTL, reuse the previously fetched bytes (and frames) instead of
+    // shelling out to yt-dlp + redownloading up to 100MB.
+    const cached = getCachedVideo(url);
+    if (cached) {
+      return { base64: cached.base64, socialVideoFrames: cached.frames };
+    }
 
     const resolved = await resolveSocialVideoUrl(url);
-    let base64: string;
+    let bytes: Buffer;
     if (resolved.kind === "directUrl") {
       // Stream from the SSRF-validated direct CDN URL with the standard cap.
       try {
-        base64 = await streamUrlToBase64(resolved.mediaUrl, MAX_MEDIA_BYTES, 60_000);
+        bytes = await streamUrlToBuffer(resolved.mediaUrl, MAX_MEDIA_BYTES, 60_000);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("100MB")) throw err;
@@ -614,15 +630,30 @@ async function prefetchUrlAsBase64(url: string | null, contentType: string): Pro
       }
     } else {
       // Adaptive fallback: bytes were already downloaded+merged into memory.
-      base64 = resolved.bytes.toString("base64");
+      bytes = resolved.bytes;
     }
-    setCachedVideoBase64(url, base64);
-    return base64;
+    const base64 = bytes.toString("base64");
+    // Best-effort thumbnail strip. Failures inside extractFrameThumbnails
+    // resolve to [] so a missing strip never breaks the simulation.
+    let frames: VideoFrameThumbnail[] = [];
+    try {
+      frames = await extractFrameThumbnails(bytes, {
+        count: 10,
+        durationHintSec: resolved.durationSec,
+      });
+    } catch (err) {
+      console.error("[NeuralViral] frame extraction failed:", err);
+    }
+    setCachedVideo(url, base64, frames.length > 0 ? frames : null);
+    return { base64, socialVideoFrames: frames.length > 0 ? frames : null };
   }
 
   // Direct media URL (image, audio, or non-social video host) — stream as before.
   try {
-    return await streamUrlToBase64(url, MAX_MEDIA_BYTES, 30_000);
+    return {
+      base64: await streamUrlToBase64(url, MAX_MEDIA_BYTES, 30_000),
+      socialVideoFrames: null,
+    };
   } catch (err) {
     if (contentType === "video") {
       const msg = err instanceof Error ? err.message : String(err);
@@ -630,7 +661,35 @@ async function prefetchUrlAsBase64(url: string | null, contentType: string): Pro
         `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
       );
     }
-    return null;
+    return { base64: null, socialVideoFrames: null };
+  }
+}
+
+async function streamUrlToBuffer(url: string, maxBytes: number, timeoutMs: number): Promise<Buffer> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`Upstream returned HTTP ${resp.status}.`);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const reader = resp.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        throw new Error(
+          `Video exceeds the ${Math.round(maxBytes / (1024 * 1024))}MB cap — please trim or use a shorter clip.`,
+        );
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -650,9 +709,15 @@ async function callModalServices(
     "Content-Type": "application/json",
   };
 
-  const file_b64 = up.filePath
-    ? await readFileAsBase64(up.filePath)
-    : await prefetchUrlAsBase64(up.url ?? null, up.contentType);
+  let file_b64: string | null;
+  let socialVideoFrames: VideoFrameThumbnail[] | null = null;
+  if (up.filePath) {
+    file_b64 = await readFileAsBase64(up.filePath);
+  } else {
+    const prefetched = await prefetchUrlAsBase64(up.url ?? null, up.contentType);
+    file_b64 = prefetched.base64;
+    socialVideoFrames = prefetched.socialVideoFrames;
+  }
 
   const payload = { file_b64, url: null, content_type: up.contentType };
 
@@ -832,6 +897,10 @@ async function callModalServices(
     swarmPersonas,
     cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
     contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
+    // Evenly-spaced JPEG thumbnails extracted from a social-platform video link
+    // (TikTok / IG / YouTube / etc). Null for uploaded files and other media —
+    // those play directly in a <video> element so no companion strip is needed.
+    socialVideoFrames,
     tribeRawOutput: tribeData,
     miroFishRawOutput: mirofishData,
   };

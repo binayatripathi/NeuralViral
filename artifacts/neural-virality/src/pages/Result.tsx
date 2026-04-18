@@ -10,6 +10,7 @@ import {
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
   Award, ChevronDown, ChevronUp, FileText, Tv2, Mic, Hash, Clock, MonitorPlay, CheckCircle2, XCircle, Info,
   Heart, MessageCircle, ArrowRightCircle, ThumbsDown, Repeat2, MessagesSquare, Lightbulb, UserPlus,
+  Play, Pause,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -503,6 +504,102 @@ function PublisherPanel({
   );
 }
 
+// ─── Social Video Frame Strip ────────────────────────────────────────────────
+//
+// For TikTok / Instagram Reels / YouTube links we can't embed a <video> player
+// (DRM, login walls, X-Frame-Options), but the simulation pipeline extracts
+// 8-12 evenly-spaced JPEG thumbnails via ffmpeg and stores them on the result.
+// This component renders that filmstrip and owns a unified clock that drives
+// both the brain map (`currentTime` prop) and the highlighted thumbnail —
+// giving social-link results the same "watch the brain react" experience as
+// uploaded videos.
+interface SocialVideoFrame { t: number; dataUri: string; }
+
+function SocialVideoFrameStrip({
+  frames,
+  durationSec,
+  time,
+  playing,
+  onSeek,
+  onPlayPauseToggle,
+}: {
+  frames: SocialVideoFrame[];
+  durationSec: number;
+  time: number;
+  playing: boolean;
+  onSeek: (t: number) => void;
+  onPlayPauseToggle: () => void;
+}) {
+  // Closest frame to the current playhead — drives the highlight ring.
+  let activeIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < frames.length; i++) {
+    const d = Math.abs(frames[i].t - time);
+    if (d < bestDist) { bestDist = d; activeIdx = i; }
+  }
+  return (
+    <div className="rounded-xl border border-white/10 bg-gradient-to-b from-black/60 to-black/30 p-3 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+          Frame strip · {frames.length} samples
+        </p>
+        <span className="text-[10px] font-mono text-muted-foreground">
+          {time.toFixed(1)}s / {durationSec.toFixed(1)}s
+        </span>
+      </div>
+      <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
+        {frames.map((f, i) => {
+          const isActive = i === activeIdx;
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onSeek(f.t)}
+              className={`relative shrink-0 rounded-md overflow-hidden border-2 transition-all duration-150 focus:outline-none ${
+                isActive
+                  ? "border-primary shadow-[0_0_0_2px_rgba(168,85,247,0.35)]"
+                  : "border-white/10 hover:border-white/30 opacity-70 hover:opacity-100"
+              }`}
+              title={`Seek to ${f.t.toFixed(1)}s`}
+              aria-label={`Frame at ${f.t.toFixed(1)} seconds`}
+            >
+              <img
+                src={f.dataUri}
+                alt=""
+                className="h-14 w-auto block"
+                draggable={false}
+              />
+              <span className="absolute bottom-0 right-0 text-[9px] bg-black/75 text-white px-1 rounded-tl">
+                {f.t.toFixed(1)}s
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onPlayPauseToggle}
+          className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white transition-colors"
+          aria-label={playing ? "Pause" : "Play"}
+        >
+          {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(0.001, durationSec)}
+          step={0.05}
+          value={Math.min(time, durationSec)}
+          onChange={(e) => onSeek(Number(e.target.value))}
+          className="flex-1 accent-primary cursor-pointer"
+          aria-label="Seek"
+        />
+      </div>
+    </div>
+  );
+}
+
 // ─── Real-World Performance section ──────────────────────────────────────────
 
 function RealWorldPerformance({ pv, onSync }: { pv: PublishedVariant; onSync: () => void }) {
@@ -738,10 +835,45 @@ export default function Result() {
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number }> | null>(null);
   const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string }; initialChannelResults?: ChannelPublishResult[] } | null>(null);
   // Drives the time-synced cortical brain map. When a directly-playable video
-  // is available we mirror the <video> element's currentTime here; otherwise
-  // CorticalBrainMap renders its own scrubber.
+  // is available we mirror the <video> element's currentTime here; for social
+  // links (TikTok / IG / YouTube) we drive it from the SocialVideoFrameStrip's
+  // scrubber/playhead. Otherwise CorticalBrainMap renders its own scrubber.
   const [brainMapTime, setBrainMapTime] = useState<number | undefined>(undefined);
   const brainVideoRef = useRef<HTMLVideoElement | null>(null);
+  // Independent clock for social-video filmstrip playback. Drives both the
+  // strip's highlighted thumbnail and the CorticalBrainMap's `currentTime`.
+  const [stripTime, setStripTime] = useState(0);
+  const [stripPlaying, setStripPlaying] = useState(false);
+  const stripDurationRef = useRef(0);
+  useEffect(() => {
+    if (!stripPlaying) return;
+    if (stripDurationRef.current <= 0) {
+      setStripPlaying(false);
+      return;
+    }
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      setStripTime((prev) => {
+        const next = prev + dt;
+        const dur = stripDurationRef.current;
+        if (dur <= 0) {
+          setStripPlaying(false);
+          return 0;
+        }
+        if (next >= dur) {
+          setStripPlaying(false);
+          return dur;
+        }
+        return next;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [stripPlaying]);
 
   const { data: generatedVariantsData } = useQuery({
     queryKey: ["generated-variants", params.id],
@@ -1101,6 +1233,25 @@ export default function Result() {
                     ? (playbackUrl ?? (isDirectMediaUrl ? data.url! : null))
                     : null;
                   const isPlayableVideo = videoSrc != null;
+                  // Filmstrip companion for social-platform video links: extracted
+                  // server-side via ffmpeg at simulation time and embedded as data
+                  // URIs. Only shown when there's no directly-playable <video>.
+                  const socialVideoFrames = (
+                    (res as { socialVideoFrames?: SocialVideoFrame[] | null }).socialVideoFrames ?? null
+                  );
+                  const hasFrameStrip =
+                    !isPlayableVideo &&
+                    Array.isArray(socialVideoFrames) &&
+                    socialVideoFrames.length > 0;
+                  const stripDuration = hasFrameStrip
+                    ? Math.max(
+                        activationCurve?.duration_s ?? 0,
+                        socialVideoFrames![socialVideoFrames!.length - 1].t + 0.5,
+                      )
+                    : 0;
+                  // Keep the raf-driven clock's clamp in sync with the
+                  // currently-rendered duration without re-arming the effect.
+                  stripDurationRef.current = stripDuration;
                   return (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="flex flex-col justify-center gap-3">
@@ -1118,13 +1269,37 @@ export default function Result() {
                         />
                       </div>
                     )}
+                    {hasFrameStrip && (
+                      <SocialVideoFrameStrip
+                        frames={socialVideoFrames!}
+                        durationSec={stripDuration}
+                        time={stripTime}
+                        playing={stripPlaying}
+                        onSeek={(t) => setStripTime(Math.max(0, Math.min(stripDuration, t)))}
+                        onPlayPauseToggle={() => {
+                          // Restart from 0 if we're at the end.
+                          if (!stripPlaying && stripTime >= stripDuration - 0.01) setStripTime(0);
+                          setStripPlaying((p) => !p);
+                        }}
+                      />
+                    )}
                     <CorticalBrainMap
                       regions={res.brainRegions}
                       activationCurve={activationCurve}
                       activationCurveByModality={activationCurveByModality}
                       uploadModality={data.contentType as "text" | "audio" | "video" | "image" | "unknown"}
-                      currentTime={isPlayableVideo && activationCurve ? brainMapTime : undefined}
-                      hideControls={isPlayableVideo && activationCurve ? true : undefined}
+                      currentTime={
+                        isPlayableVideo && activationCurve
+                          ? brainMapTime
+                          : hasFrameStrip
+                            ? stripTime
+                            : undefined
+                      }
+                      hideControls={
+                        (isPlayableVideo && activationCurve) || hasFrameStrip
+                          ? true
+                          : undefined
+                      }
                     />
                   </div>
                   <div className="h-[280px]">
