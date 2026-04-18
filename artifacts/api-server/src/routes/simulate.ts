@@ -21,6 +21,7 @@ import {
   isSupportedSocialVideoUrl,
   resolveSocialVideoUrl,
   extractFrameThumbnails,
+  downloadViaYtDlp,
   type VideoFrameThumbnail,
 } from "../lib/socialVideoExtractor";
 import { getCachedVideo, setCachedVideo } from "../lib/videoBytesCache";
@@ -549,11 +550,16 @@ async function readFileAsBase64(storagePath: string): Promise<string | null> {
 
 const MAX_MEDIA_BYTES = SOCIAL_VIDEO_MAX_BYTES;
 
-async function streamUrlToBase64(url: string, maxBytes: number, timeoutMs: number): Promise<string> {
+async function streamUrlToBase64(
+  url: string,
+  maxBytes: number,
+  timeoutMs: number,
+  headers?: Record<string, string>,
+): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { signal: controller.signal });
+    const resp = await fetch(url, { signal: controller.signal, headers });
     if (!resp.ok || !resp.body) {
       throw new Error(`Upstream returned HTTP ${resp.status}.`);
     }
@@ -619,14 +625,42 @@ async function prefetchUrlAsBase64(
     let bytes: Buffer;
     if (resolved.kind === "directUrl") {
       // Stream from the SSRF-validated direct CDN URL with the standard cap.
+      // Forward yt-dlp's per-format headers (User-Agent, Referer, Cookie, ...)
+      // — TikTok / FB / IG / Vimeo CDNs reject the request without them.
       try {
-        bytes = await streamUrlToBuffer(resolved.mediaUrl, MAX_MEDIA_BYTES, 60_000);
+        bytes = await streamUrlToBuffer(
+          resolved.mediaUrl,
+          MAX_MEDIA_BYTES,
+          60_000,
+          resolved.httpHeaders,
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("100MB")) throw err;
-        throw new Error(
-          `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
-        );
+        // If the CDN still rejects us with auth/access errors (401/403/451),
+        // transparently fall back to yt-dlp's full download path. yt-dlp can
+        // negotiate the request itself (cookies, signed URLs, etc.) and will
+        // honor the same 100MB cap via --max-filesize.
+        const isAuthFailure = /HTTP (401|403|451)/.test(msg);
+        if (isAuthFailure || /Upstream returned HTTP 4\d\d/.test(msg)) {
+          try {
+            const fallback = await downloadViaYtDlp(resolved.sourceUrl);
+            if (fallback.kind !== "buffered") {
+              throw new Error("yt-dlp fallback returned an unexpected result.");
+            }
+            bytes = fallback.bytes;
+          } catch (fallbackErr) {
+            const fmsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            if (fmsg.includes("100MB")) throw fallbackErr;
+            throw new Error(
+              `Couldn't fetch this video — make sure the link is public and under 100MB. (${fmsg})`,
+            );
+          }
+        } else {
+          throw new Error(
+            `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
+          );
+        }
       }
     } else {
       // Adaptive fallback: bytes were already downloaded+merged into memory.
@@ -665,11 +699,16 @@ async function prefetchUrlAsBase64(
   }
 }
 
-async function streamUrlToBuffer(url: string, maxBytes: number, timeoutMs: number): Promise<Buffer> {
+async function streamUrlToBuffer(
+  url: string,
+  maxBytes: number,
+  timeoutMs: number,
+  headers?: Record<string, string>,
+): Promise<Buffer> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { signal: controller.signal });
+    const resp = await fetch(url, { signal: controller.signal, headers });
     if (!resp.ok || !resp.body) {
       throw new Error(`Upstream returned HTTP ${resp.status}.`);
     }

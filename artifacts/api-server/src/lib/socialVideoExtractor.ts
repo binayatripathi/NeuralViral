@@ -37,6 +37,13 @@ export type ResolvedSocialVideo =
       expectedBytes: number | null;
       extractor: string;
       title: string | null;
+      // Per-format HTTP headers yt-dlp expects the CDN to receive (User-Agent,
+      // Referer, Cookie, etc.). Many CDNs (TikTok, Facebook, Instagram, Vimeo)
+      // 403 the request without these — we forward them on the direct fetch.
+      httpHeaders: Record<string, string>;
+      // Original public share URL — used by the route to transparently retry
+      // via the yt-dlp download path if the direct CDN fetch still fails auth.
+      sourceUrl: string;
     }
   | {
       kind: "buffered";
@@ -77,6 +84,7 @@ interface YtDlpFormat {
   protocol?: string;
   height?: number | null;
   tbr?: number | null;
+  http_headers?: Record<string, string>;
 }
 
 interface YtDlpJson {
@@ -90,6 +98,7 @@ interface YtDlpJson {
   title?: string;
   formats?: YtDlpFormat[];
   requested_formats?: YtDlpFormat[];
+  http_headers?: Record<string, string>;
 }
 
 function spawnYtDlp(args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
@@ -136,12 +145,15 @@ function isHttpProgressive(f: YtDlpFormat | YtDlpJson): boolean {
   return true;
 }
 
-function pickProgressiveFormat(info: YtDlpJson): { url: string; size: number | null } | null {
+function pickProgressiveFormat(
+  info: YtDlpJson,
+): { url: string; size: number | null; httpHeaders: Record<string, string> } | null {
   // Prefer the top-level URL (yt-dlp picked a single progressive stream).
   if (info.url && isHttpProgressive(info)) {
     const f = info.formats?.find((x) => x.url === info.url);
     const size = f?.filesize ?? f?.filesize_approx ?? info.filesize ?? info.filesize_approx ?? null;
-    return { url: info.url, size };
+    const headers = f?.http_headers ?? info.http_headers ?? {};
+    return { url: info.url, size, httpHeaders: headers };
   }
   const formats = info.formats ?? [];
   const progressive = formats.filter(
@@ -164,7 +176,11 @@ function pickProgressiveFormat(info: YtDlpJson): { url: string; size: number | n
   });
   const chosen = progressive[0];
   if (!chosen?.url) return null;
-  return { url: chosen.url, size: chosen.filesize ?? chosen.filesize_approx ?? null };
+  return {
+    url: chosen.url,
+    size: chosen.filesize ?? chosen.filesize_approx ?? null,
+    httpHeaders: chosen.http_headers ?? info.http_headers ?? {},
+  };
 }
 
 async function resolveDirectMediaUrl(rawUrl: string): Promise<ResolvedSocialVideo | null> {
@@ -199,10 +215,12 @@ async function resolveDirectMediaUrl(rawUrl: string): Promise<ResolvedSocialVide
     expectedBytes: picked.size,
     extractor: info.extractor_key || info.extractor || "unknown",
     title: info.title ?? null,
+    httpHeaders: picked.httpHeaders,
+    sourceUrl: rawUrl,
   };
 }
 
-async function downloadViaYtDlp(rawUrl: string): Promise<ResolvedSocialVideo> {
+export async function downloadViaYtDlp(rawUrl: string): Promise<ResolvedSocialVideo> {
   const tmpDir = await fs.promises.mkdtemp(
     path.join(os.tmpdir(), `nv-yt-${crypto.randomBytes(6).toString("hex")}-`),
   );
