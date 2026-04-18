@@ -532,9 +532,12 @@ function SocialVideoFrameStrip({
   frames: SocialVideoFrame[];
   durationSec: number;
   time: number;
-  playing: boolean;
+  // Optional — when omitted, the bottom transport controls (play/pause +
+  // scrubber) are hidden. Used when the strip is paired with a directly-
+  // playable <video> element that already provides its own controls.
+  playing?: boolean;
   onSeek: (t: number) => void;
-  onPlayPauseToggle: () => void;
+  onPlayPauseToggle?: () => void;
 }) {
   // Closest frame to the current playhead — drives the highlight ring.
   let activeIdx = 0;
@@ -583,26 +586,28 @@ function SocialVideoFrameStrip({
           );
         })}
       </div>
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onPlayPauseToggle}
-          className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white transition-colors"
-          aria-label={playing ? "Pause" : "Play"}
-        >
-          {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-        </button>
-        <input
-          type="range"
-          min={0}
-          max={Math.max(0.001, durationSec)}
-          step={0.05}
-          value={Math.min(time, durationSec)}
-          onChange={(e) => onSeek(Number(e.target.value))}
-          className="flex-1 accent-primary cursor-pointer"
-          aria-label="Seek"
-        />
-      </div>
+      {onPlayPauseToggle && (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onPlayPauseToggle}
+            className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white transition-colors"
+            aria-label={playing ? "Pause" : "Play"}
+          >
+            {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.001, durationSec)}
+            step={0.05}
+            value={Math.min(time, durationSec)}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            className="flex-1 accent-primary cursor-pointer"
+            aria-label="Seek"
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -1240,16 +1245,22 @@ export default function Result() {
                     ? (playbackUrl ?? (isDirectMediaUrl ? data.url! : null))
                     : null;
                   const isPlayableVideo = videoSrc != null;
-                  // Filmstrip companion for social-platform video links: extracted
-                  // server-side via ffmpeg at simulation time and embedded as data
-                  // URIs. Only shown when there's no directly-playable <video>.
+                  // Filmstrip companion: server-side ffmpeg extracts evenly-spaced
+                  // frames at simulation time (now for ALL video sources — uploads,
+                  // direct video URLs, and social links). When the video is
+                  // directly playable we render the strip alongside <video> as a
+                  // scrubbable visual index synced to the player's currentTime.
                   const socialVideoFrames = (
                     (res as { socialVideoFrames?: SocialVideoFrame[] | null }).socialVideoFrames ?? null
                   );
-                  const hasFrameStrip =
-                    !isPlayableVideo &&
-                    Array.isArray(socialVideoFrames) &&
-                    socialVideoFrames.length > 0;
+                  const hasFramesAvailable =
+                    Array.isArray(socialVideoFrames) && socialVideoFrames.length > 0;
+                  // Strip standalone (drives the brain map clock itself) — only
+                  // when there's no <video> player to inherit time from.
+                  const hasFrameStrip = !isPlayableVideo && hasFramesAvailable;
+                  // Strip as a companion to a directly-playable <video>: time and
+                  // play/pause come from the <video>; clicking a frame seeks it.
+                  const hasVideoFrameCompanion = isPlayableVideo && hasFramesAvailable;
                   const stripDuration = hasFrameStrip
                     ? Math.max(
                         activationCurve?.duration_s ?? 0,
@@ -1262,7 +1273,7 @@ export default function Result() {
                   return (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="flex flex-col justify-center gap-3">
-                    {isPlayableVideo && activationCurve && (
+                    {isPlayableVideo && (activationCurve || hasVideoFrameCompanion) && (
                       <div className="rounded-xl overflow-hidden border border-white/10 bg-black">
                         <video
                           ref={brainVideoRef}
@@ -1275,6 +1286,26 @@ export default function Result() {
                           onLoadedMetadata={(e) => setBrainMapTime((e.target as HTMLVideoElement).currentTime)}
                         />
                       </div>
+                    )}
+                    {hasVideoFrameCompanion && (
+                      <SocialVideoFrameStrip
+                        frames={socialVideoFrames!}
+                        durationSec={Math.max(
+                          activationCurve?.duration_s ?? 0,
+                          socialVideoFrames![socialVideoFrames!.length - 1].t + 0.5,
+                          brainVideoRef.current?.duration && Number.isFinite(brainVideoRef.current.duration)
+                            ? brainVideoRef.current.duration
+                            : 0,
+                        )}
+                        time={brainMapTime ?? 0}
+                        onSeek={(t) => {
+                          const v = brainVideoRef.current;
+                          if (v) {
+                            v.currentTime = t;
+                          }
+                          setBrainMapTime(t);
+                        }}
+                      />
                     )}
                     {hasFrameStrip && (
                       <SocialVideoFrameStrip

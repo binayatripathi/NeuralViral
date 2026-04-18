@@ -73,7 +73,7 @@ async function uploadBufferToStorage(
   return `/${bucketName}/${objectName}`;
 }
 
-async function readStorageObjectAsBase64(storagePath: string): Promise<string | null> {
+async function readStorageObjectAsBuffer(storagePath: string): Promise<Buffer | null> {
   try {
     const trimmed = storagePath.startsWith("/") ? storagePath.slice(1) : storagePath;
     const idx = trimmed.indexOf("/");
@@ -84,7 +84,7 @@ async function readStorageObjectAsBase64(storagePath: string): Promise<string | 
       .bucket(bucketName)
       .file(objectName)
       .download();
-    return data.toString("base64");
+    return data;
   } catch (err) {
     console.error("[Storage] readObject failed:", err);
     return null;
@@ -544,10 +544,6 @@ interface UploadRecord {
   contentType: string;
 }
 
-async function readFileAsBase64(storagePath: string): Promise<string | null> {
-  return readStorageObjectAsBase64(storagePath);
-}
-
 const MAX_MEDIA_BYTES = SOCIAL_VIDEO_MAX_BYTES;
 
 async function streamUrlToBase64(
@@ -726,7 +722,22 @@ async function prefetchUrlAsBase64(
   }
 
   // Direct media URL (image, audio, or non-social video host) — stream as before.
+  // For direct video URLs we also extract a frame strip so the Result page can
+  // render the same scrubbable filmstrip companion as social-link reviews.
   try {
+    if (contentType === "video") {
+      const bytes = await streamUrlToBuffer(url, MAX_MEDIA_BYTES, 30_000);
+      let frames: VideoFrameThumbnail[] = [];
+      try {
+        frames = await extractFrameThumbnails(bytes, { count: 10 });
+      } catch (err) {
+        console.error("[NeuralViral] frame extraction failed:", err);
+      }
+      return {
+        base64: bytes.toString("base64"),
+        socialVideoFrames: frames.length > 0 ? frames : null,
+      };
+    }
     return {
       base64: await streamUrlToBase64(url, MAX_MEDIA_BYTES, 30_000),
       socialVideoFrames: null,
@@ -794,7 +805,18 @@ async function callModalServices(
   let file_b64: string | null;
   let socialVideoFrames: SocialVideoFramePersisted[] | null = null;
   if (up.filePath) {
-    file_b64 = await readFileAsBase64(up.filePath);
+    // Read once as a Buffer so video uploads can also produce a frame strip
+    // (same UX as social links and direct video URLs).
+    const buf = await readStorageObjectAsBuffer(up.filePath);
+    file_b64 = buf ? buf.toString("base64") : null;
+    if (buf && up.contentType === "video") {
+      try {
+        const frames = await extractFrameThumbnails(buf, { count: 10 });
+        if (frames.length > 0) socialVideoFrames = frames;
+      } catch (err) {
+        console.error("[NeuralViral] frame extraction failed:", err);
+      }
+    }
   } else {
     const prefetched = await prefetchUrlAsBase64(up.url ?? null, up.contentType);
     file_b64 = prefetched.base64;
