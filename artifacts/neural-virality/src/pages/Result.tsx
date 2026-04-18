@@ -513,7 +513,13 @@ function PublisherPanel({
 // both the brain map (`currentTime` prop) and the highlighted thumbnail —
 // giving social-link results the same "watch the brain react" experience as
 // uploaded videos.
-interface SocialVideoFrame { t: number; dataUri: string; }
+interface SocialVideoFrame {
+  t: number;
+  /** Public URL served by /api/storage/public-objects. */
+  url?: string;
+  /** Legacy: inline JPEG data URI from older simulation results. */
+  dataUri?: string;
+}
 
 function SocialVideoFrameStrip({
   frames,
@@ -564,10 +570,11 @@ function SocialVideoFrameStrip({
               aria-label={`Frame at ${f.t.toFixed(1)} seconds`}
             >
               <img
-                src={f.dataUri}
+                src={f.url ?? f.dataUri}
                 alt=""
                 className="h-14 w-auto block"
                 draggable={false}
+                loading="lazy"
               />
               <span className="absolute bottom-0 right-0 text-[9px] bg-black/75 text-white px-1 rounded-tl">
                 {f.t.toFixed(1)}s

@@ -323,8 +323,8 @@ export async function resolveSocialVideoUrl(rawUrl: string): Promise<ResolvedSoc
 export interface VideoFrameThumbnail {
   /** Time offset (seconds) into the original video. */
   t: number;
-  /** Inline JPEG data URI — small enough to embed directly in result JSON. */
-  dataUri: string;
+  /** Raw JPEG bytes — caller is responsible for uploading/persisting these. */
+  jpeg: Buffer;
 }
 
 function spawnBinary(
@@ -432,7 +432,7 @@ export async function extractFrameThumbnails(
         if (buf.length === 0) continue;
         frames.push({
           t: Math.round(times[i] * 1000) / 1000,
-          dataUri: `data:image/jpeg;base64,${buf.toString("base64")}`,
+          jpeg: buf,
         });
       } catch {
         /* skip this frame */

@@ -95,9 +95,18 @@ export class ObjectStorageService {
     const nodeStream = file.createReadStream();
     const webStream = Readable.toWeb(nodeStream) as ReadableStream;
 
+    // Prefer the cache-control written into the object's GCS metadata at
+    // upload time (e.g. long-lived immutable headers on public assets).
+    // Fall back to the per-call default derived from ACL visibility.
+    const metadataCacheControl =
+      typeof metadata.cacheControl === "string" && metadata.cacheControl.length > 0
+        ? metadata.cacheControl
+        : null;
     const headers: Record<string, string> = {
       "Content-Type": (metadata.contentType as string) || "application/octet-stream",
-      "Cache-Control": `${isPublic ? "public" : "private"}, max-age=${cacheTtlSec}`,
+      "Cache-Control":
+        metadataCacheControl ??
+        `${isPublic ? "public" : "private"}, max-age=${cacheTtlSec}`,
     };
     if (metadata.size) {
       headers["Content-Length"] = String(metadata.size);
@@ -187,6 +196,39 @@ export class ObjectStorageService {
     const objectFile = await this.getObjectEntityFile(normalizedPath);
     await setObjectAclPolicy(objectFile, aclPolicy);
     return normalizedPath;
+  }
+
+  /**
+   * Upload bytes to the public bucket and return a stable, browser-fetchable
+   * URL served by the API's `/storage/public-objects/*` route. Used for
+   * derived assets (e.g. social-video frame thumbnails) that we want CDN /
+   * browser caching to handle instead of bloating database rows with inline
+   * base64. Writes under the first configured `PUBLIC_OBJECT_SEARCH_PATHS`
+   * entry so the existing public-objects route can resolve it.
+   */
+  async uploadPublicAsset(opts: {
+    bytes: Buffer;
+    contentType: string;
+    /** Path beneath the public search root, e.g. `social-frames/<id>/0.jpg`. */
+    subpath: string;
+    /** Cache-Control header to set on the GCS object metadata. */
+    cacheControl?: string;
+  }): Promise<string> {
+    const cleaned = opts.subpath.replace(/^\/+/, "");
+    if (!cleaned) throw new Error("uploadPublicAsset: subpath is required");
+    const searchPath = this.getPublicObjectSearchPaths()[0];
+    const fullPath = `${searchPath}/${cleaned}`;
+    const { bucketName, objectName } = parseObjectPath(fullPath);
+    const file = objectStorageClient.bucket(bucketName).file(objectName);
+    await file.save(opts.bytes, {
+      contentType: opts.contentType,
+      resumable: false,
+      metadata: {
+        contentType: opts.contentType,
+        cacheControl: opts.cacheControl ?? "public, max-age=31536000, immutable",
+      },
+    });
+    return `/api/storage/public-objects/${cleaned}`;
   }
 
   async canAccessObjectEntity({

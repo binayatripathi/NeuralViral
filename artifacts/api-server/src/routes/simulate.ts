@@ -12,7 +12,7 @@ import { eq, desc, inArray } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
 import { randomUUID } from "crypto";
-import { objectStorageClient, buildStoragePlaybackUrl } from "../lib/objectStorage";
+import { ObjectStorageService, objectStorageClient, buildStoragePlaybackUrl } from "../lib/objectStorage";
 import { validatePublicUrl } from "../lib/urlValidator";
 import { rateLimit } from "../middlewares/rateLimit";
 import { scrapeBusinessContext } from "../lib/urlScraper";
@@ -583,10 +583,49 @@ async function streamUrlToBase64(
   }
 }
 
+/**
+ * Thumbnail descriptor persisted on the simulation result and read by the
+ * Result page. Stores only a public URL (served via /api/storage/public-objects)
+ * so result rows stay small — the JPEG bytes themselves live in object storage
+ * with long-lived browser/CDN cache headers.
+ */
+interface SocialVideoFramePersisted {
+  t: number;
+  url: string;
+}
+
 interface PrefetchedMedia {
   base64: string | null;
-  /** Inline thumbnails extracted from a social video URL — null otherwise. */
-  socialVideoFrames: VideoFrameThumbnail[] | null;
+  /** Public URLs of thumbnails extracted from a social video URL — null otherwise. */
+  socialVideoFrames: SocialVideoFramePersisted[] | null;
+}
+
+// Singleton — wraps the GCS client with our public/private bucket helpers.
+const objectStorageService = new ObjectStorageService();
+
+/**
+ * Upload extracted JPEG frames to the public bucket and return descriptors
+ * containing only the public URL (not the bytes). Persisting the URLs keeps
+ * simulation result rows small (~bytes per frame instead of ~30KB base64),
+ * and lets the browser/CDN cache the thumbnails on subsequent loads.
+ *
+ * Throws if any individual upload fails — the caller already swallows errors
+ * to keep frame-strip extraction best-effort.
+ */
+async function uploadFramesToPublicStorage(
+  frames: VideoFrameThumbnail[],
+): Promise<SocialVideoFramePersisted[]> {
+  const batchId = randomUUID();
+  return Promise.all(
+    frames.map(async (f, i) => {
+      const url = await objectStorageService.uploadPublicAsset({
+        bytes: f.jpeg,
+        contentType: "image/jpeg",
+        subpath: `social-frames/${batchId}/${i}.jpg`,
+      });
+      return { t: f.t, url };
+    }),
+  );
 }
 
 async function prefetchUrlAsBase64(
@@ -668,18 +707,22 @@ async function prefetchUrlAsBase64(
     }
     const base64 = bytes.toString("base64");
     // Best-effort thumbnail strip. Failures inside extractFrameThumbnails
-    // resolve to [] so a missing strip never breaks the simulation.
-    let frames: VideoFrameThumbnail[] = [];
+    // (or the public-storage upload step) resolve to null so a missing strip
+    // never breaks the simulation.
+    let persistedFrames: SocialVideoFramePersisted[] | null = null;
     try {
-      frames = await extractFrameThumbnails(bytes, {
+      const frames = await extractFrameThumbnails(bytes, {
         count: 10,
         durationHintSec: resolved.durationSec,
       });
+      if (frames.length > 0) {
+        persistedFrames = await uploadFramesToPublicStorage(frames);
+      }
     } catch (err) {
-      console.error("[NeuralViral] frame extraction failed:", err);
+      console.error("[NeuralViral] frame extraction/upload failed:", err);
     }
-    setCachedVideo(url, base64, frames.length > 0 ? frames : null);
-    return { base64, socialVideoFrames: frames.length > 0 ? frames : null };
+    setCachedVideo(url, base64, persistedFrames);
+    return { base64, socialVideoFrames: persistedFrames };
   }
 
   // Direct media URL (image, audio, or non-social video host) — stream as before.
@@ -749,7 +792,7 @@ async function callModalServices(
   };
 
   let file_b64: string | null;
-  let socialVideoFrames: VideoFrameThumbnail[] | null = null;
+  let socialVideoFrames: SocialVideoFramePersisted[] | null = null;
   if (up.filePath) {
     file_b64 = await readFileAsBase64(up.filePath);
   } else {

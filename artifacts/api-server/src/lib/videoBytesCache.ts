@@ -17,7 +17,7 @@ const MAX_ENTRIES = 8;
 
 interface CachedFrame {
   t: number;
-  dataUri: string;
+  url: string;
 }
 
 interface Entry {
