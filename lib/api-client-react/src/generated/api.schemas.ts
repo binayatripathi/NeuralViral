@@ -95,19 +95,6 @@ export interface ContentVariant {
   description: string;
   score: number;
   improvements: string[];
-  /** Projected NeuralViral Score improvement from applying this variant */
-  scoreDelta?: number | null;
-}
-
-export interface ContentSummary {
-  topic: string;
-  hookType: string;
-  format: string;
-  tone: string;
-  ctaDetected: boolean;
-  ctaText?: string | null;
-  duration?: string | null;
-  platform?: string | null;
 }
 
 export type GpuStatusMode = (typeof GpuStatusMode)[keyof typeof GpuStatusMode];
@@ -150,14 +137,6 @@ export interface SimulationResult {
   shareProbability: number;
   sentimentScore: number;
   contentVariants: ContentVariant[];
-  /** Plain-language summary of the content produced by an additional LLM analysis pass */
-  contentSummary?: ContentSummary | null;
-  /** Number of cortical surface vertices from TRIBE v2 GPU prediction (when available) */
-  numVertices?: number | null;
-  /** Per-vertex cortical activation values normalized to [0,1] (when GPU inference ran) */
-  corticalVertices?: number[] | null;
-  /** 24-hour viral cascade timeline from MiroFish swarm simulation */
-  cascadeTimeline?: Array<{ hour: number; shares: number; reach: number }> | null;
   inferenceMode?: SimulationResultInferenceMode;
   tribeRawOutput: SimulationResultTribeRawOutput;
   miroFishRawOutput: SimulationResultMiroFishRawOutput;
@@ -170,6 +149,8 @@ export interface SimulationDetail {
   contentType: string;
   filename?: string | null;
   url?: string | null;
+  /** Stable, browser-playable URL for the uploaded media (currently videos only). Present when the upload was stored server-side and has no public URL of its own; absent / null otherwise. */
+  playbackUrl?: string | null;
   shareToken?: string | null;
   result?: SimulationResult | null;
 }

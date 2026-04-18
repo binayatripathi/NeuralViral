@@ -14,6 +14,8 @@ export interface SimulationDetail {
   contentType: string;
   filename?: string | null;
   url?: string | null;
+  /** Stable, browser-playable URL for the uploaded media (currently videos only). Present when the upload was stored server-side and has no public URL of its own; absent / null otherwise. */
+  playbackUrl?: string | null;
   shareToken?: string | null;
   result?: SimulationResult | null;
 }

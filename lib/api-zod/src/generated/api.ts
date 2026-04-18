@@ -58,7 +58,7 @@ export const LogoutMobileSessionResponse = zod.object({
 export const UploadContentBody = zod.object({
   file: zod.instanceof(File).optional(),
   url: zod.string().optional(),
-  contentType: zod.enum(["video", "image", "url"]).optional(),
+  contentType: zod.enum(["image", "video", "audio", "text"]).optional(),
 });
 
 export const UploadContentResponse = zod.object({
@@ -101,6 +101,12 @@ export const ListSimulationsResponse = zod.object({
       contentType: zod.string(),
       filename: zod.string().nullish(),
       url: zod.string().nullish(),
+      playbackUrl: zod
+        .string()
+        .nullish()
+        .describe(
+          "Stable, browser-playable URL for the uploaded media (currently videos only). Present when the upload was stored server-side and has no public URL of its own; absent \/ null otherwise.",
+        ),
       shareToken: zod.string().nullish(),
       result: zod
         .union([
@@ -162,6 +168,12 @@ export const GetSimulationResponse = zod.object({
   contentType: zod.string(),
   filename: zod.string().nullish(),
   url: zod.string().nullish(),
+  playbackUrl: zod
+    .string()
+    .nullish()
+    .describe(
+      "Stable, browser-playable URL for the uploaded media (currently videos only). Present when the upload was stored server-side and has no public URL of its own; absent \/ null otherwise.",
+    ),
   shareToken: zod.string().nullish(),
   result: zod
     .union([
@@ -226,6 +238,12 @@ export const GetSimulationResultResponse = zod.object({
   contentType: zod.string(),
   filename: zod.string().nullish(),
   url: zod.string().nullish(),
+  playbackUrl: zod
+    .string()
+    .nullish()
+    .describe(
+      "Stable, browser-playable URL for the uploaded media (currently videos only). Present when the upload was stored server-side and has no public URL of its own; absent \/ null otherwise.",
+    ),
   shareToken: zod.string().nullish(),
   result: zod
     .union([

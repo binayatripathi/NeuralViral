@@ -206,6 +206,28 @@ export class ObjectStorageService {
   }
 }
 
+/**
+ * Map a private storage path (`/<bucket>/<dirPrefix>/uploads/<id>`, the value
+ * stored on `uploads.filePath`) to a stable, browser-playable URL served by
+ * the API's `/storage/objects/*` route. Returns `null` when the path doesn't
+ * live under PRIVATE_OBJECT_DIR or when the env var isn't configured (so the
+ * caller can gracefully omit `playbackUrl` rather than 500).
+ */
+export function buildStoragePlaybackUrl(
+  filePath: string | null | undefined,
+): string | null {
+  if (!filePath) return null;
+  const raw = process.env.PRIVATE_OBJECT_DIR;
+  if (!raw) return null;
+  const privateDir = raw.startsWith("/") ? raw : `/${raw}`;
+  const prefix = privateDir.endsWith("/") ? privateDir : `${privateDir}/`;
+  if (!filePath.startsWith(prefix)) return null;
+  const entityId = filePath.slice(prefix.length);
+  if (!entityId) return null;
+  // Mirror frontend convention: paths under `/api` are served by the API.
+  return `/api/storage/objects/${entityId}`;
+}
+
 function parseObjectPath(path: string): {
   bucketName: string;
   objectName: string;

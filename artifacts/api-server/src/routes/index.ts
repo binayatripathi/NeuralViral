@@ -10,6 +10,7 @@ import { fingerprintRouter } from "./fingerprint";
 import { abTestsRouter, pollAbTestDecisions } from "./abTests";
 import { db, simulationsTable, uploadsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
+import { buildStoragePlaybackUrl } from "../lib/objectStorage";
 
 const router: IRouter = Router();
 
@@ -70,6 +71,10 @@ router.get("/results/:id", async (req: Request, res: Response) => {
     contentType: upload?.contentType ?? "unknown",
     filename: upload?.filename ?? null,
     url: upload?.url ?? null,
+    playbackUrl:
+      upload?.contentType === "video"
+        ? buildStoragePlaybackUrl(upload?.filePath)
+        : null,
     shareToken: sim.shareToken ?? null,
     isWinner: sim.isWinner,
     result: sim.result ?? null,

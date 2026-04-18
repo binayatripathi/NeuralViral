@@ -1088,13 +1088,19 @@ export default function Result() {
                       regions: Record<string, { text?: number[]; audio?: number[]; video?: number[] }>;
                     } | null;
                   }).activationCurveByModality ?? null;
-                  // Show an inline player only when we have a directly playable video
-                  // (uploaded MP4/WebM/MOV/etc.). Social-platform URLs (TikTok / IG /
-                  // YouTube) and stored object-storage paths aren't <video>-playable, so
-                  // we fall back to the brain map's built-in scrubber.
-                  const isPlayableVideo = data.contentType === "video"
-                    && typeof data.url === "string"
+                  // Show an inline player only when we have a directly playable video.
+                  // That means EITHER a server-issued playback URL for an uploaded file
+                  // (MP4/WebM/MOV streamed from object storage via /api/storage/objects)
+                  // OR a public URL pointing at a directly-playable file extension.
+                  // Social-platform URLs (TikTok / IG / YouTube) aren't <video>-playable,
+                  // so we fall back to the brain map's built-in scrubber.
+                  const playbackUrl = data.playbackUrl ?? null;
+                  const isDirectMediaUrl = typeof data.url === "string"
                     && /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(data.url);
+                  const videoSrc = data.contentType === "video"
+                    ? (playbackUrl ?? (isDirectMediaUrl ? data.url! : null))
+                    : null;
+                  const isPlayableVideo = videoSrc != null;
                   return (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="flex flex-col justify-center gap-3">
@@ -1102,7 +1108,7 @@ export default function Result() {
                       <div className="rounded-xl overflow-hidden border border-white/10 bg-black">
                         <video
                           ref={brainVideoRef}
-                          src={data.url ?? undefined}
+                          src={videoSrc ?? undefined}
                           controls
                           playsInline
                           className="w-full h-auto max-h-[220px] bg-black"

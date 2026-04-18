@@ -12,7 +12,7 @@ import { eq, desc, inArray } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
 import { randomUUID } from "crypto";
-import { objectStorageClient } from "../lib/objectStorage";
+import { objectStorageClient, buildStoragePlaybackUrl } from "../lib/objectStorage";
 import { validatePublicUrl } from "../lib/urlValidator";
 import { rateLimit } from "../middlewares/rateLimit";
 import { scrapeBusinessContext } from "../lib/urlScraper";
@@ -255,6 +255,10 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
       contentType: up?.contentType ?? "unknown",
       filename: up?.filename ?? null,
       url: up?.url ?? null,
+      playbackUrl:
+        up?.contentType === "video"
+          ? buildStoragePlaybackUrl(up?.filePath)
+          : null,
       shareToken: sim.shareToken ?? null,
       isWinner: sim.isWinner,
       result: sim.result ?? null,
