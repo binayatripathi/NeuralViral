@@ -17,6 +17,7 @@ import {
   useCreatePortalSession,
   useGetGpuStatus,
   useRunAutoResearchIteration,
+  getListSimulationsQueryKey,
 } from "@workspace/api-client-react";
 
 export {
@@ -33,4 +34,5 @@ export {
   useCreatePortalSession,
   useGetGpuStatus,
   useRunAutoResearchIteration,
+  getListSimulationsQueryKey,
 };

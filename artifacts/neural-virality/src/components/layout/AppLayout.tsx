@@ -1,7 +1,7 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@workspace/replit-auth-web";
-import { Settings, LogOut, Sparkles } from "lucide-react";
+import { Settings, LogOut, Sparkles, LayoutDashboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
@@ -13,7 +13,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const navLinks = isAuthenticated
     ? [
-        { href: "/", label: "Review", icon: Sparkles },
+        { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+        { href: "/simulate", label: "Review", icon: Sparkles },
         { href: "/settings", label: "Settings", icon: Settings },
       ]
     : [];
@@ -23,7 +24,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <nav className="sticky top-0 z-50 border-b border-white/5 bg-background/60 backdrop-blur-xl supports-[backdrop-filter]:bg-background/40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center h-16">
-            <Link href="/" className="flex items-center group">
+            <Link href={isAuthenticated ? "/dashboard" : "/"} className="flex items-center group">
               <NeuralViralLogo size={36} dark showWordmark />
             </Link>
 

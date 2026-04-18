@@ -166,6 +166,40 @@ export interface SimulationResult {
   miroFishRawOutput: SimulationResultMiroFishRawOutput;
 }
 
+export type SimulationListItemFailureReason =
+  | (typeof SimulationListItemFailureReason)[keyof typeof SimulationListItemFailureReason]
+  | null;
+
+export const SimulationListItemFailureReason = {
+  gpu_cold_start: "gpu_cold_start",
+  gpu_unavailable: "gpu_unavailable",
+  upload_invalid: "upload_invalid",
+  unknown: "unknown",
+} as const;
+
+export interface SimulationListItem {
+  id: string;
+  status: string;
+  createdAt: string;
+  contentType: string;
+  filename?: string | null;
+  url?: string | null;
+  uploadId?: string | null;
+  isWinner: boolean;
+  neuralViralityScore?: number | null;
+  result?: SimulationResult | null;
+  failureReason?: SimulationListItemFailureReason;
+  errorMessage?: string | null;
+}
+
+export interface SimulationsSummary {
+  totalReviews: number;
+  winners: number;
+  avgNeuralViralityScore: number | null;
+  credits: number;
+  tier: string;
+}
+
 /**
  * Stable failure code (set when status is "failed").
  */
@@ -198,7 +232,9 @@ export interface SimulationDetail {
 }
 
 export interface ListSimulationsResponse {
-  simulations: SimulationDetail[];
+  simulations: SimulationListItem[];
+  summary?: SimulationsSummary;
+  hasMore?: boolean;
 }
 
 export type UsageResponseTier =
@@ -262,6 +298,33 @@ export type UploadContentBody = {
   url?: string;
   contentType?: UploadContentBodyContentType;
 };
+
+export type ListSimulationsParams = {
+  /**
+   * @minimum 1
+   * @maximum 100
+   */
+  limit?: number;
+  /**
+   * @minimum 0
+   */
+  offset?: number;
+  /**
+   * Filter by status group. "winners" returns only is_winner=true rows.
+   */
+  status?: ListSimulationsStatus;
+};
+
+export type ListSimulationsStatus =
+  (typeof ListSimulationsStatus)[keyof typeof ListSimulationsStatus];
+
+export const ListSimulationsStatus = {
+  all: "all",
+  completed: "completed",
+  failed: "failed",
+  running: "running",
+  winners: "winners",
+} as const;
 
 export type GetSimulationResultParams = {
   /**

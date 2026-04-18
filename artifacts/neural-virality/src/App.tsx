@@ -8,6 +8,8 @@ import AppLayout from "@/components/layout/AppLayout";
 import Simulate from "@/pages/Simulate";
 import Result from "@/pages/Result";
 import Settings from "@/pages/Settings";
+import Dashboard from "@/pages/Dashboard";
+import HomeRedirect from "@/components/HomeRedirect";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -19,7 +21,8 @@ function Router() {
   return (
     <AppLayout>
       <Switch>
-        <Route path="/" component={Simulate} />
+        <Route path="/" component={HomeRedirect} />
+        <Route path="/dashboard" component={Dashboard} />
         <Route path="/simulate" component={Simulate} />
         <Route path="/results/:id" component={Result} />
         <Route path="/settings" component={Settings} />

@@ -92,6 +92,30 @@ export const RunSimulationResponse = zod.object({
 /**
  * @summary List user simulations
  */
+export const listSimulationsQueryLimitDefault = 20;
+export const listSimulationsQueryLimitMax = 100;
+
+export const listSimulationsQueryOffsetDefault = 0;
+export const listSimulationsQueryOffsetMin = 0;
+
+export const ListSimulationsQueryParams = zod.object({
+  limit: zod.coerce
+    .number()
+    .min(1)
+    .max(listSimulationsQueryLimitMax)
+    .default(listSimulationsQueryLimitDefault),
+  offset: zod.coerce
+    .number()
+    .min(listSimulationsQueryOffsetMin)
+    .default(listSimulationsQueryOffsetDefault),
+  status: zod
+    .enum(["all", "completed", "failed", "running", "winners"])
+    .optional()
+    .describe(
+      'Filter by status group. \"winners\" returns only is_winner=true rows.',
+    ),
+});
+
 export const ListSimulationsResponse = zod.object({
   simulations: zod.array(
     zod.object({
@@ -101,13 +125,9 @@ export const ListSimulationsResponse = zod.object({
       contentType: zod.string(),
       filename: zod.string().nullish(),
       url: zod.string().nullish(),
-      playbackUrl: zod
-        .string()
-        .nullish()
-        .describe(
-          "Stable, browser-playable URL for the uploaded media (currently videos only). Present when the upload was stored server-side and has no public URL of its own; absent \/ null otherwise.",
-        ),
-      shareToken: zod.string().nullish(),
+      uploadId: zod.string().nullish(),
+      isWinner: zod.boolean(),
+      neuralViralityScore: zod.number().nullish(),
       result: zod
         .union([
           zod.object({
@@ -157,16 +177,20 @@ export const ListSimulationsResponse = zod.object({
           "upload_invalid",
           "unknown",
         ])
-        .nullish()
-        .describe('Stable failure code (set when status is \"failed\").'),
-      errorMessage: zod
-        .string()
-        .nullish()
-        .describe(
-          'Raw underlying error message — shown only behind a \"Show technical details\" toggle.',
-        ),
+        .nullish(),
+      errorMessage: zod.string().nullish(),
     }),
   ),
+  summary: zod
+    .object({
+      totalReviews: zod.number(),
+      winners: zod.number(),
+      avgNeuralViralityScore: zod.number().nullable(),
+      credits: zod.number(),
+      tier: zod.string(),
+    })
+    .optional(),
+  hasMore: zod.boolean().optional(),
 });
 
 /**

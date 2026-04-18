@@ -8,7 +8,7 @@ import {
   usageEventsTable,
   userCalibrationTable,
 } from "@workspace/db";
-import { eq, desc, inArray } from "drizzle-orm";
+import { eq, desc, inArray, and, sql } from "drizzle-orm";
 import multer from "multer";
 import path from "path";
 import { randomUUID } from "crypto";
@@ -277,26 +277,74 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
 // List user simulations
 simulateRouter.get("/simulations", async (req: Request, res: Response) => {
   if (!req.isAuthenticated()) {
-    res.json({ simulations: [] });
+    res.json({
+      simulations: [],
+      summary: { totalReviews: 0, winners: 0, avgNeuralViralityScore: null, credits: 0, tier: "free" },
+      hasMore: false,
+    });
     return;
   }
   try {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const statusFilter = typeof req.query.status === "string" ? req.query.status : "all";
+
+    const conditions = [eq(simulationsTable.userId, req.user.id)];
+    if (statusFilter === "completed") {
+      conditions.push(eq(simulationsTable.status, "completed"));
+    } else if (statusFilter === "failed") {
+      conditions.push(eq(simulationsTable.status, "failed"));
+    } else if (statusFilter === "running") {
+      conditions.push(
+        sql`${simulationsTable.status} NOT IN ('completed', 'failed')`,
+      );
+    } else if (statusFilter === "winners") {
+      conditions.push(eq(simulationsTable.isWinner, true));
+    }
+
+    const where = conditions.length === 1 ? conditions[0] : and(...conditions);
+
+    // Fetch one extra row to compute hasMore without a second count query.
     const sims = await db
       .select()
       .from(simulationsTable)
-      .where(eq(simulationsTable.userId, req.user.id))
+      .where(where)
       .orderBy(desc(simulationsTable.createdAt))
-      .limit(20);
+      .limit(limit + 1)
+      .offset(offset);
 
-    const uploadIds = [...new Set(sims.map((s) => s.uploadId))];
+    const hasMore = sims.length > limit;
+    const pageSims = hasMore ? sims.slice(0, limit) : sims;
+
+    const uploadIds = [...new Set(pageSims.map((s) => s.uploadId))];
     const uploads = uploadIds.length
       ? await db.select().from(uploadsTable).where(inArray(uploadsTable.id, uploadIds))
       : [];
     const map = new Map(uploads.map((u) => [u.id, u]));
 
+    // Summary stats — global across the user's history (not just this page).
+    const [stats] = await db
+      .select({
+        total: sql<number>`COUNT(*)::int`,
+        winners: sql<number>`COUNT(*) FILTER (WHERE ${simulationsTable.isWinner})::int`,
+        avgScore: sql<number | null>`AVG(NULLIF((${simulationsTable.result}->>'neuralViralityScore')::numeric, NULL)) FILTER (WHERE ${simulationsTable.status} = 'completed')`,
+      })
+      .from(simulationsTable)
+      .where(eq(simulationsTable.userId, req.user.id));
+
+    const [user] = await db
+      .select()
+      .from(usersTable)
+      .where(eq(usersTable.id, req.user.id));
+
     res.json({
-      simulations: sims.map((sim) => {
+      simulations: pageSims.map((sim) => {
         const up = map.get(sim.uploadId);
+        const result = (sim.result ?? null) as Record<string, unknown> | null;
+        const nvs =
+          result && typeof result.neuralViralityScore === "number"
+            ? result.neuralViralityScore
+            : null;
         return {
           id: sim.id,
           status: sim.status,
@@ -304,12 +352,23 @@ simulateRouter.get("/simulations", async (req: Request, res: Response) => {
           contentType: up?.contentType ?? "unknown",
           filename: up?.filename ?? null,
           url: up?.url ?? null,
+          uploadId: sim.uploadId ?? null,
           isWinner: sim.isWinner,
+          neuralViralityScore: nvs,
           result: sim.result ?? null,
           failureReason: sim.status === "failed" ? (sim.failureReason ?? "unknown") : null,
           errorMessage: sim.status === "failed" ? (sim.errorMessage ?? null) : null,
         };
       }),
+      summary: {
+        totalReviews: stats?.total ?? 0,
+        winners: stats?.winners ?? 0,
+        avgNeuralViralityScore:
+          stats?.avgScore != null ? Math.round(Number(stats.avgScore) * 10) / 10 : null,
+        credits: user?.improvementCreditsBalance ?? 0,
+        tier: user?.tier ?? "free",
+      },
+      hasMore,
     });
   } catch (err) {
     console.error("List simulations error:", err);

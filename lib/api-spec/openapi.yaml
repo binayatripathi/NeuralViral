@@ -126,6 +126,29 @@ paths:
       operationId: listSimulations
       tags: [simulations]
       summary: List user simulations
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: status
+          in: query
+          required: false
+          description: Filter by status group. "winners" returns only is_winner=true rows.
+          schema:
+            type: string
+            enum: [all, completed, failed, running, winners]
       responses:
         "200":
           description: List of simulations
@@ -645,6 +668,60 @@ components:
         - tribeRawOutput
         - miroFishRawOutput
 
+    SimulationListItem:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        createdAt:
+          type: string
+        contentType:
+          type: string
+        filename:
+          type: string
+          nullable: true
+        url:
+          type: string
+          nullable: true
+        uploadId:
+          type: string
+          nullable: true
+        isWinner:
+          type: boolean
+        neuralViralityScore:
+          type: number
+          nullable: true
+        result:
+          oneOf:
+            - $ref: "#/components/schemas/SimulationResult"
+            - type: "null"
+        failureReason:
+          type: string
+          enum: [gpu_cold_start, gpu_unavailable, upload_invalid, unknown]
+          nullable: true
+        errorMessage:
+          type: string
+          nullable: true
+      required: [id, status, createdAt, contentType, isWinner]
+
+    SimulationsSummary:
+      type: object
+      properties:
+        totalReviews:
+          type: integer
+        winners:
+          type: integer
+        avgNeuralViralityScore:
+          type: number
+          nullable: true
+        credits:
+          type: integer
+        tier:
+          type: string
+      required: [totalReviews, winners, avgNeuralViralityScore, credits, tier]
+
     SimulationDetail:
       type: object
       properties:
@@ -693,7 +770,11 @@ components:
         simulations:
           type: array
           items:
-            $ref: "#/components/schemas/SimulationDetail"
+            $ref: "#/components/schemas/SimulationListItem"
+        summary:
+          $ref: "#/components/schemas/SimulationsSummary"
+        hasMore:
+          type: boolean
       required: [simulations]
 
     UsageResponse:

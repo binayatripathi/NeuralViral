@@ -1,4 +1,6 @@
 import { Router, type Request, type Response } from "express";
+import { db, simulationsTable } from "@workspace/db";
+import { and, eq } from "drizzle-orm";
 import { getUserFingerprint, markSimulationAsWinner } from "../lib/fingerprint";
 
 export const fingerprintRouter = Router();
@@ -26,4 +28,26 @@ fingerprintRouter.post("/simulations/:id/mark-winner", async (req: Request, res:
     return;
   }
   res.json({ ok: true, fingerprint: result.fingerprint });
+});
+
+// POST /api/simulations/:id/unmark-winner — flip is_winner=false. The
+// running-mean fingerprint is not recomputed (it would require keeping
+// a per-winner audit log). The flag still drives UI badges and filters.
+fingerprintRouter.post("/simulations/:id/unmark-winner", async (req: Request, res: Response) => {
+  if (!req.isAuthenticated()) {
+    res.status(401).json({ error: "Login required" });
+    return;
+  }
+  const simId = String(req.params.id);
+  const result = await db
+    .update(simulationsTable)
+    .set({ isWinner: false })
+    .where(and(eq(simulationsTable.id, simId), eq(simulationsTable.userId, req.user.id)))
+    .returning({ id: simulationsTable.id });
+
+  if (result.length === 0) {
+    res.status(404).json({ error: "Simulation not found" });
+    return;
+  }
+  res.json({ ok: true });
 });

@@ -5,8 +5,11 @@
  * NeuralViral API
  * OpenAPI spec version: 0.1.0
  */
-import type { SimulationDetail } from "./simulationDetail";
+import type { SimulationListItem } from "./simulationListItem";
+import type { SimulationsSummary } from "./simulationsSummary";
 
 export interface ListSimulationsResponse {
-  simulations: SimulationDetail[];
+  simulations: SimulationListItem[];
+  summary?: SimulationsSummary;
+  hasMore?: boolean;
 }

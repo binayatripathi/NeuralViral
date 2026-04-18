@@ -25,6 +25,7 @@ import type {
   GetSimulationResultParams,
   GpuStatus,
   HealthStatus,
+  ListSimulationsParams,
   ListSimulationsResponse,
   LogoutMobileSessionResponse,
   PortalSessionResponse,
@@ -560,41 +561,57 @@ export const useRunSimulation = <
 /**
  * @summary List user simulations
  */
-export const getListSimulationsUrl = () => {
-  return `/api/simulations`;
+export const getListSimulationsUrl = (params?: ListSimulationsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/simulations?${stringifiedParams}`
+    : `/api/simulations`;
 };
 
 export const listSimulations = async (
+  params?: ListSimulationsParams,
   options?: RequestInit,
 ): Promise<ListSimulationsResponse> => {
-  return customFetch<ListSimulationsResponse>(getListSimulationsUrl(), {
+  return customFetch<ListSimulationsResponse>(getListSimulationsUrl(params), {
     ...options,
     method: "GET",
   });
 };
 
-export const getListSimulationsQueryKey = () => {
-  return [`/api/simulations`] as const;
+export const getListSimulationsQueryKey = (params?: ListSimulationsParams) => {
+  return [`/api/simulations`, ...(params ? [params] : [])] as const;
 };
 
 export const getListSimulationsQueryOptions = <
   TData = Awaited<ReturnType<typeof listSimulations>>,
   TError = ErrorType<unknown>,
->(options?: {
-  query?: UseQueryOptions<
-    Awaited<ReturnType<typeof listSimulations>>,
-    TError,
-    TData
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}) => {
+>(
+  params?: ListSimulationsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listSimulations>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
-  const queryKey = queryOptions?.queryKey ?? getListSimulationsQueryKey();
+  const queryKey = queryOptions?.queryKey ?? getListSimulationsQueryKey(params);
 
   const queryFn: QueryFunction<Awaited<ReturnType<typeof listSimulations>>> = ({
     signal,
-  }) => listSimulations({ signal, ...requestOptions });
+  }) => listSimulations(params, { signal, ...requestOptions });
 
   return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
     Awaited<ReturnType<typeof listSimulations>>,
@@ -615,15 +632,18 @@ export type ListSimulationsQueryError = ErrorType<unknown>;
 export function useListSimulations<
   TData = Awaited<ReturnType<typeof listSimulations>>,
   TError = ErrorType<unknown>,
->(options?: {
-  query?: UseQueryOptions<
-    Awaited<ReturnType<typeof listSimulations>>,
-    TError,
-    TData
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getListSimulationsQueryOptions(options);
+>(
+  params?: ListSimulationsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listSimulations>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListSimulationsQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
