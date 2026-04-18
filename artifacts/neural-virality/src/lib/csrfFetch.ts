@@ -58,6 +58,12 @@ function methodOf(input: RequestInfo | URL, init?: RequestInit): string {
   return "GET";
 }
 
+// Convenience re-export. After `installCsrfFetch()` runs (in main.tsx),
+// `window.fetch` is already wrapped to attach the CSRF token, so call sites
+// can use this name to make the intent explicit at the call site without
+// any behavior change.
+export const csrfFetch: typeof fetch = (input, init) => fetch(input, init);
+
 export function installCsrfFetch(): void {
   // Guard against double-install (HMR, repeated imports).
   if ((window as unknown as { __csrfFetchInstalled?: boolean }).__csrfFetchInstalled) {

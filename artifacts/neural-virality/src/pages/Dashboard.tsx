@@ -16,9 +16,9 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import {
   useListSimulations,
-  useRunSimulation,
   getListSimulationsQueryKey,
 } from "@/hooks/use-api-facade";
+import { csrfFetch } from "@/lib/csrfFetch";
 import type { SimulationListItem } from "@workspace/api-client-react";
 
 const BASE = (import.meta.env.BASE_URL as string)?.replace(/\/$/, "") ?? "";
@@ -137,15 +137,33 @@ export default function Dashboard() {
     });
   }, [sims, search]);
 
-  const retryMutation = useRunSimulation({
-    mutation: {
-      onSuccess: (res) => {
-        queryClient.invalidateQueries({ queryKey: getListSimulationsQueryKey() });
-        if (res?.simulationId) setLocation(`/results/${res.simulationId}`);
-      },
-      onError: (err: Error) => {
-        toast({ title: "Retry failed", description: err.message, variant: "destructive" });
-      },
+  // Retry uses the dedicated /api/simulations/:id/retry endpoint which
+  // reuses the original uploadId server-side and returns a fresh simulation
+  // id. We then hand the new id off to the Simulate page via ?retry=<id>
+  // so it can stream progress with the same UI as a first-time run.
+  const retryMutation = useMutation({
+    mutationFn: async (failedSimId: string) => {
+      const res = await csrfFetch(`${BASE}/api/simulations/${failedSimId}/retry`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `Retry failed (${res.status})`);
+      }
+      return (await res.json()) as { simulationId?: string };
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: getListSimulationsQueryKey() });
+      if (res?.simulationId) {
+        // Use a hard navigation so the `?retry=` query string is guaranteed
+        // to reach the Simulate page (some router/base configurations drop
+        // search strings during SPA navigation).
+        window.location.assign(`${BASE}/simulate?retry=${res.simulationId}`);
+      }
+    },
+    onError: (err: Error) => {
+      toast({ title: "Retry failed", description: err.message, variant: "destructive" });
     },
   });
 
@@ -372,7 +390,7 @@ export default function Dashboard() {
                           variant="outline"
                           className="border-white/20 text-white gap-1.5"
                           disabled={retryMutation.isPending}
-                          onClick={() => retryMutation.mutate({ data: { uploadId: sim.uploadId! } })}
+                          onClick={() => retryMutation.mutate(sim.id)}
                           data-testid={`retry-${sim.id}`}
                         >
                           <RefreshCw className={cn("w-3.5 h-3.5", retryMutation.isPending && "animate-spin")} /> Retry
