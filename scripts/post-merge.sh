@@ -21,7 +21,8 @@ if pid == 0:
 
 deadline = time.time() + 180
 exit_code = 1
-while True:
+child_done = False
+while not child_done:
     if time.time() > deadline:
         os.kill(pid, 9)
         print("\n[post-merge] drizzle-kit push timed out", file=sys.stderr)
@@ -32,23 +33,42 @@ while True:
             chunk = os.read(fd, 4096)
         except OSError:
             chunk = b""
-        if not chunk:
-            break
-        sys.stdout.buffer.write(chunk)
-        sys.stdout.flush()
-        # Any of these prompt phrases → press Enter to accept the default
-        # (which drizzle-kit highlights as "+ create table").
-        if (b"created or renamed from another table" in chunk
-                or b"truncate the table" in chunk
-                or b"data-loss" in chunk):
-            os.write(fd, b"\r")
+        if chunk:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+            # Any of these prompt phrases → press Enter to accept the default
+            # (which drizzle-kit highlights as "+ create table").
+            if (b"created or renamed from another table" in chunk
+                    or b"truncate the table" in chunk
+                    or b"data-loss" in chunk):
+                os.write(fd, b"\r")
     try:
         done_pid, status = os.waitpid(pid, os.WNOHANG)
         if done_pid != 0:
             exit_code = os.waitstatus_to_exitcode(status)
-            break
+            child_done = True
     except ChildProcessError:
         break
+
+# Drain any remaining buffered output after the child exits.
+try:
+    while True:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if not r:
+            break
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.flush()
+finally:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 
 sys.exit(exit_code)
 PYEOF
