@@ -811,6 +811,20 @@ async function callModalServices(
     activationCurve: (tribeData.activation_curve ?? null) as
       | { duration_s: number; regions: Record<string, number[]> }
       | null,
+    // Per-modality cortical activation (TRIBE v2 — text/audio/video channels).
+    // Optional sibling of `activationCurve`; when present, the brain map
+    // blends the three channels into per-region RGB colors instead of a
+    // single hot colormap. Modal must emit `activation_curve_by_modality`
+    // with shape { duration_s, regions: { [name]: { text?, audio?, video? } } }.
+    activationCurveByModality: (tribeData.activation_curve_by_modality ?? null) as
+      | {
+          duration_s: number;
+          regions: Record<
+            string,
+            { text?: number[]; audio?: number[]; video?: number[] }
+          >;
+        }
+      | null,
     swarmPersonas,
     cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
     contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],

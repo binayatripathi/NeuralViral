@@ -5,21 +5,30 @@
  * per-view anatomical line work (gyrus/sulcus stylization) for three
  * standard angles — lateral, medial, dorsal. Region "hotspots" are
  * radial-gradient overlays placed at anatomically-plausible anchor
- * points and tinted with a hot colormap (black → red → orange → yellow
- * → white), mirroring the look of Meta's TRIBE v2 demo
- * (https://aidemos.atmeta.com/tribev2). We avoid react-three-fiber and
- * a multi-MB inflated-mesh asset to keep the bundle small and to
- * guarantee that the map renders on devices without WebGL.
+ * points. Each region is tinted by an additive blend of three modality
+ * channels — text (red), audio (green), video (blue) — mirroring
+ * Meta's TRIBE v2 demo (https://aidemos.atmeta.com/tribev2) which tints
+ * each cortical region by which modality is driving its response. We
+ * avoid react-three-fiber and a multi-MB inflated-mesh asset to keep
+ * the bundle small and to guarantee that the map renders on devices
+ * without WebGL.
+ *
+ * Modality channels: when TRIBE emits per-modality curves
+ * (`activationCurveByModality`), we sample them directly. Otherwise we
+ * approximate the split client-side from anatomical priors
+ * (`MODALITY_AFFINITY`) gated by the upload's actual modality presence
+ * — e.g. a text-only ad never lights up the audio (green) channel.
  *
  * Time-synced playback: the parent passes either a `currentTime`
  * (driven by an external <video>) or lets this component drive its own
  * clock with built-in Play/Pause + scrubber. Per-second activation
- * arrays from `activationCurve.regions[name]` are linearly interpolated
- * to the requested time.
+ * arrays from `activationCurve.regions[name]` (or
+ * `activationCurveByModality.regions[name].{text,audio,video}`) are
+ * linearly interpolated to the requested time.
  *
- * Static fallback: when `activationCurve` is absent on older
- * simulations, the same component renders using the per-region scores
- * with playback controls hidden.
+ * Static fallback: when both curves are absent on older simulations,
+ * the same component renders using the per-region scores with playback
+ * controls hidden.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -38,9 +47,28 @@ export interface ActivationCurve {
   regions: Record<string, number[]>;
 }
 
+export interface ActivationCurveByModality {
+  duration_s: number;
+  regions: Record<string, { text?: number[]; audio?: number[]; video?: number[] }>;
+}
+
+export type UploadModality = "text" | "audio" | "video" | "image" | "unknown";
+
 interface CorticalBrainMapProps {
   regions: BrainRegionScore[];
   activationCurve?: ActivationCurve | null;
+  /**
+   * Per-modality activation channels (text/audio/video). When supplied,
+   * each region's color is the additive blend of its three channels
+   * (R=text, G=audio, B=video) instead of a single hot colormap.
+   */
+  activationCurveByModality?: ActivationCurveByModality | null;
+  /**
+   * The uploaded ad's content type. Used to approximate per-modality
+   * channels client-side when TRIBE didn't emit per-modality curves —
+   * e.g. a "text" upload only lights up the text (red) channel.
+   */
+  uploadModality?: UploadModality;
   /**
    * External time controller (seconds). When provided, this overrides
    * the component's internal clock — used to sync the brain to a video
@@ -53,37 +81,106 @@ interface CorticalBrainMapProps {
 
 type ViewMode = "lateral" | "medial" | "dorsal";
 
-// ─── Hot colormap ────────────────────────────────────────────────────────────
-// Black → dark red → red → orange → yellow → white
-function hotColor(t: number): { r: number; g: number; b: number } {
-  const x = Math.max(0, Math.min(1, t));
-  // Stops: 0=black, .25=darkRed, .5=red, .7=orange, .85=yellow, 1=white
-  const stops: Array<{ at: number; r: number; g: number; b: number }> = [
-    { at: 0.0, r: 8,   g: 0,   b: 0 },
-    { at: 0.25, r: 110, g: 5,   b: 0 },
-    { at: 0.5, r: 220, g: 35,  b: 0 },
-    { at: 0.7, r: 255, g: 130, b: 0 },
-    { at: 0.85, r: 255, g: 220, b: 80 },
-    { at: 1.0, r: 255, g: 255, b: 240 },
-  ];
-  for (let i = 0; i < stops.length - 1; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (x >= a.at && x <= b.at) {
-      const k = (x - a.at) / Math.max(1e-6, b.at - a.at);
-      return {
-        r: Math.round(a.r + k * (b.r - a.r)),
-        g: Math.round(a.g + k * (b.g - a.g)),
-        b: Math.round(a.b + k * (b.b - a.b)),
-      };
-    }
+// ─── Per-modality channel colors & region affinities ────────────────────────
+// Channels map to distinct hues so the additive blend is legible:
+//   text  → red   (R), audio → green (G), video → blue  (B).
+// Mirrors Meta's TRIBE v2 demo, which tints each cortical region by which
+// modality is driving its response.
+const MODALITY_RGB = {
+  text:  { r: 255, g: 70,  b: 90  },
+  audio: { r: 90,  g: 230, b: 120 },
+  video: { r: 90,  g: 150, b: 255 },
+} as const;
+
+// Anatomical priors used to approximate per-modality contribution when
+// TRIBE doesn't emit per-modality curves. Values are unnormalized affinity
+// weights (0..1); we scale them by what the upload actually contains so
+// e.g. a text-only ad never lights up the audio (green) channel.
+const MODALITY_AFFINITY: Record<string, { text: number; audio: number; video: number }> = {
+  "Visual Cortex":     { text: 0.05, audio: 0.0,  video: 1.0  },
+  "V1/V2 Visual":      { text: 0.05, audio: 0.0,  video: 1.0  },
+  "Fusiform Gyrus":    { text: 0.10, audio: 0.0,  video: 0.9  },
+  "Superior Temporal": { text: 0.20, audio: 1.0,  video: 0.10 },
+  "Auditory Cortex":   { text: 0.10, audio: 1.0,  video: 0.05 },
+  "Language":          { text: 1.0,  audio: 0.5,  video: 0.10 },
+  "Language Network":  { text: 1.0,  audio: 0.5,  video: 0.10 },
+  "Prefrontal Cortex": { text: 0.7,  audio: 0.5,  video: 0.5  },
+  "Insula":            { text: 0.4,  audio: 0.5,  video: 0.6  },
+  "Hippocampus":       { text: 0.5,  audio: 0.4,  video: 0.6  },
+  "Amygdala":          { text: 0.3,  audio: 0.5,  video: 0.7  },
+  "Nucleus Accumbens": { text: 0.4,  audio: 0.5,  video: 0.7  },
+};
+
+function uploadModalityPresence(
+  modality: UploadModality | undefined,
+): { text: number; audio: number; video: number } {
+  switch (modality) {
+    case "text":  return { text: 1.0, audio: 0.0, video: 0.0 };
+    case "audio": return { text: 0.0, audio: 1.0, video: 0.0 };
+    case "image": return { text: 0.0, audio: 0.0, video: 1.0 };
+    case "video": return { text: 0.4, audio: 0.7, video: 1.0 };
+    default:      return { text: 0.6, audio: 0.6, video: 0.8 };
   }
-  return { r: 255, g: 255, b: 240 };
 }
 
-function hotCss(t: number, alpha = 1): string {
-  const { r, g, b } = hotColor(t);
+interface ModalityIntensity { text: number; audio: number; video: number; }
+
+function approxModalitySplit(
+  name: string,
+  intensity: number,
+  presence: { text: number; audio: number; video: number },
+): ModalityIntensity {
+  const aff = MODALITY_AFFINITY[name];
+  if (!aff) {
+    // Unknown region → split proportionally to upload presence only.
+    const sum = Math.max(1e-6, presence.text + presence.audio + presence.video);
+    return {
+      text:  intensity * (presence.text  / sum),
+      audio: intensity * (presence.audio / sum),
+      video: intensity * (presence.video / sum),
+    };
+  }
+  const wt = aff.text  * presence.text;
+  const wa = aff.audio * presence.audio;
+  const wv = aff.video * presence.video;
+  const sum = wt + wa + wv;
+  if (sum <= 1e-6) return { text: 0, audio: 0, video: 0 };
+  return {
+    text:  intensity * (wt / sum),
+    audio: intensity * (wa / sum),
+    video: intensity * (wv / sum),
+  };
+}
+
+function modalityBlendCss(m: ModalityIntensity, alpha = 1): string {
+  // Additive blend across the three modality hues, normalized so a fully
+  // saturated single channel still reaches its hue's brightness.
+  const r = Math.min(255, Math.round(
+    m.text * MODALITY_RGB.text.r + m.audio * MODALITY_RGB.audio.r + m.video * MODALITY_RGB.video.r,
+  ));
+  const g = Math.min(255, Math.round(
+    m.text * MODALITY_RGB.text.g + m.audio * MODALITY_RGB.audio.g + m.video * MODALITY_RGB.video.g,
+  ));
+  const b = Math.min(255, Math.round(
+    m.text * MODALITY_RGB.text.b + m.audio * MODALITY_RGB.audio.b + m.video * MODALITY_RGB.video.b,
+  ));
   return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function findModalityChannels(
+  name: string,
+  byModality: ActivationCurveByModality["regions"] | undefined,
+): { text?: number[]; audio?: number[]; video?: number[] } | null {
+  if (!byModality) return null;
+  if (byModality[name]) return byModality[name];
+  const lcName = name.toLowerCase();
+  const firstTok = lcName.split(/[\s/]+/)[0];
+  for (const [k, v] of Object.entries(byModality)) {
+    const lk = k.toLowerCase();
+    if (lk === lcName) return v;
+    if (lk.startsWith(firstTok) || lcName.startsWith(lk.split(/[\s/]+/)[0])) return v;
+  }
+  return null;
 }
 
 // ─── Region anchor geometry per view ─────────────────────────────────────────
@@ -221,15 +318,33 @@ function sampleCurve(series: number[], t: number): number {
 export function CorticalBrainMap({
   regions,
   activationCurve,
+  activationCurveByModality,
+  uploadModality,
   currentTime,
   hideControls,
 }: CorticalBrainMapProps) {
   const [view, setView] = useState<ViewMode>("lateral");
   const hasCurve = !!activationCurve && Object.keys(activationCurve.regions ?? {}).length > 0;
+  const hasModalityCurve =
+    !!activationCurveByModality &&
+    Object.keys(activationCurveByModality.regions ?? {}).length > 0;
+  // Drive playback off whichever curve we have. When only the per-modality
+  // curve is present, derive duration from the longest modality channel.
   const duration = hasCurve
     ? Math.max(1, Number(activationCurve!.duration_s) ||
         Math.max(0, ...Object.values(activationCurve!.regions).map((s) => s.length)))
+    : hasModalityCurve
+    ? Math.max(1, Number(activationCurveByModality!.duration_s) ||
+        Math.max(
+          0,
+          ...Object.values(activationCurveByModality!.regions).flatMap((ch) => [
+            ch.text?.length ?? 0,
+            ch.audio?.length ?? 0,
+            ch.video?.length ?? 0,
+          ]),
+        ))
     : 0;
+  const hasAnyTimeline = hasCurve || hasModalityCurve;
 
   // Internal clock — used when no external `currentTime` is supplied.
   const [playing, setPlaying] = useState(false);
@@ -243,7 +358,7 @@ export function CorticalBrainMap({
     : internalTime;
 
   useEffect(() => {
-    if (externallyControlled || !playing || !hasCurve) return;
+    if (externallyControlled || !playing || !hasAnyTimeline) return;
     lastTickRef.current = performance.now();
     const tick = (now: number) => {
       const dt = (now - lastTickRef.current) / 1000;
@@ -262,7 +377,7 @@ export function CorticalBrainMap({
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
-  }, [playing, externallyControlled, hasCurve, duration]);
+  }, [playing, externallyControlled, hasAnyTimeline, duration]);
 
   // Build display regions for current view: pick per-region intensity 0..1.
   const scoreMap = useMemo(() => {
@@ -286,13 +401,35 @@ export function CorticalBrainMap({
     return Math.max(0, Math.min(1, sampleCurve(series, time) / 100));
   }
 
+  // Per-modality channel intensities (0..1) for a region. Prefers TRIBE's
+  // per-modality curves when present; otherwise approximates the split from
+  // anatomical priors and what the upload actually contains.
+  const presence = useMemo(() => uploadModalityPresence(uploadModality), [uploadModality]);
+
+  function modalityIntensity(name: string, total: number): ModalityIntensity {
+    if (hasModalityCurve) {
+      const ch = findModalityChannels(name, activationCurveByModality!.regions);
+      if (ch) {
+        const t  = ch.text  ? sampleCurve(ch.text,  time) / 100 : 0;
+        const a  = ch.audio ? sampleCurve(ch.audio, time) / 100 : 0;
+        const v  = ch.video ? sampleCurve(ch.video, time) / 100 : 0;
+        return {
+          text:  Math.max(0, Math.min(1, t)),
+          audio: Math.max(0, Math.min(1, a)),
+          video: Math.max(0, Math.min(1, v)),
+        };
+      }
+    }
+    return approxModalitySplit(name, total, presence);
+  }
+
   const visible = Object.entries(REGION_ANCHORS)
     .filter(([, anchors]) => !!anchors[view])
-    .map(([name, anchors]) => ({
-      name,
-      anchor: anchors[view]!,
-      intensity: liveIntensity(name),
-    }));
+    .map(([name, anchors]) => {
+      const intensity = liveIntensity(name);
+      const modality = modalityIntensity(name, intensity);
+      return { name, anchor: anchors[view]!, intensity, modality };
+    });
 
   // De-dup overlapping aliases (V1/V2 vs Visual Cortex) — keep highest.
   const dedup = new Map<string, typeof visible[number]>();
@@ -320,7 +457,7 @@ export function CorticalBrainMap({
             </button>
           ))}
         </div>
-        {hasCurve && (
+        {hasAnyTimeline && (
           <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
             TRIBE v2 · {duration.toFixed(0)}s timeline
           </span>
@@ -335,20 +472,34 @@ export function CorticalBrainMap({
           aria-label={`Cortical activation — ${view} view`}
         >
           <defs>
-            {drawList.map((r, i) => (
-              <radialGradient
-                key={`grad-${i}`}
-                id={`hot-${view}-${i}`}
-                cx="50%"
-                cy="50%"
-                r="50%"
-              >
-                <stop offset="0%"  stopColor={hotCss(Math.min(1, r.intensity + 0.15), 0.95)} />
-                <stop offset="40%" stopColor={hotCss(r.intensity, 0.75)} />
-                <stop offset="80%" stopColor={hotCss(r.intensity * 0.6, 0.3)} />
-                <stop offset="100%" stopColor={hotCss(r.intensity * 0.3, 0)} />
-              </radialGradient>
-            ))}
+            {drawList.map((r, i) => {
+              // Boost the modality vector slightly for the inner stop so the
+              // hottest channel reads cleanly even at lower overall intensity.
+              const boost = (m: ModalityIntensity, k: number): ModalityIntensity => ({
+                text:  Math.min(1, m.text  + k),
+                audio: Math.min(1, m.audio + k),
+                video: Math.min(1, m.video + k),
+              });
+              const dim = (m: ModalityIntensity, k: number): ModalityIntensity => ({
+                text:  m.text  * k,
+                audio: m.audio * k,
+                video: m.video * k,
+              });
+              return (
+                <radialGradient
+                  key={`grad-${i}`}
+                  id={`hot-${view}-${i}`}
+                  cx="50%"
+                  cy="50%"
+                  r="50%"
+                >
+                  <stop offset="0%"  stopColor={modalityBlendCss(boost(r.modality, 0.15), 0.95)} />
+                  <stop offset="40%" stopColor={modalityBlendCss(r.modality, 0.75)} />
+                  <stop offset="80%" stopColor={modalityBlendCss(dim(r.modality, 0.6), 0.3)} />
+                  <stop offset="100%" stopColor={modalityBlendCss(dim(r.modality, 0.3), 0)} />
+                </radialGradient>
+              );
+            })}
             <filter id="cortex-glow" x="-20%" y="-20%" width="140%" height="140%">
               <feGaussianBlur stdDeviation="3" />
             </filter>
@@ -416,7 +567,7 @@ export function CorticalBrainMap({
       </div>
 
       {/* Playback controls (only when we have a time series and are not externally driven) */}
-      {hasCurve && !hideControls && !externallyControlled && (
+      {hasAnyTimeline && !hideControls && !externallyControlled && (
         <div className="flex items-center gap-2">
           <button
             onClick={() => {
@@ -452,22 +603,37 @@ export function CorticalBrainMap({
 
       {/* Legend + caption */}
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] uppercase tracking-wider text-muted-foreground w-16">
-            Activation
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+            Modality
           </span>
-          <div
-            className="h-2 flex-1 rounded-full border border-white/10"
-            style={{
-              background: `linear-gradient(to right, ${hotCss(0)}, ${hotCss(0.25)}, ${hotCss(0.5)}, ${hotCss(0.7)}, ${hotCss(0.85)}, ${hotCss(1)})`,
-            }}
-          />
-          <span className="text-[10px] text-muted-foreground w-10 text-left">low → high</span>
+          {(["text", "audio", "video"] as const).map((m) => {
+            const c = MODALITY_RGB[m];
+            const dim = !presence[m] && !hasModalityCurve;
+            return (
+              <span
+                key={m}
+                className={`inline-flex items-center gap-1.5 text-[11px] ${dim ? "opacity-40" : "text-white/85"}`}
+                title={dim ? `${m} channel inactive for this upload` : `${m} channel`}
+              >
+                <span
+                  className="inline-block w-2.5 h-2.5 rounded-full border border-white/20"
+                  style={{ background: `rgb(${c.r},${c.g},${c.b})` }}
+                />
+                {m}
+              </span>
+            );
+          })}
+          <span className="text-[10px] text-muted-foreground ml-auto">
+            R = text · G = audio · B = video
+          </span>
         </div>
         <p className="text-[11px] text-muted-foreground leading-relaxed">
-          {hasCurve
-            ? "Predicted cortical response while watching your video, per second, from the TRIBE v2 decoder."
-            : "Cortical activation snapshot from the TRIBE v2 decoder. Per-second timeline unavailable for this run — showing aggregate scores."}
+          {hasModalityCurve
+            ? "Per-region color is the additive blend of TRIBE v2's three modality channels — red where text drives the response, green for audio, blue for video."
+            : hasCurve
+            ? "Predicted cortical response while watching your video, per second, from the TRIBE v2 decoder. Modality split approximated from anatomical priors and the upload's content type."
+            : "Cortical activation snapshot from the TRIBE v2 decoder. Per-second timeline unavailable for this run — modality split approximated from anatomical priors and the upload's content type."}
         </p>
       </div>
     </div>

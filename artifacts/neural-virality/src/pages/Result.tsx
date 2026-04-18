@@ -1082,6 +1082,12 @@ export default function Result() {
               <CardContent>
                 {(() => {
                   const activationCurve = (res as { activationCurve?: { duration_s: number; regions: Record<string, number[]> } | null }).activationCurve ?? null;
+                  const activationCurveByModality = (res as {
+                    activationCurveByModality?: {
+                      duration_s: number;
+                      regions: Record<string, { text?: number[]; audio?: number[]; video?: number[] }>;
+                    } | null;
+                  }).activationCurveByModality ?? null;
                   // Show an inline player only when we have a directly playable video
                   // (uploaded MP4/WebM/MOV/etc.). Social-platform URLs (TikTok / IG /
                   // YouTube) and stored object-storage paths aren't <video>-playable, so
@@ -1109,6 +1115,8 @@ export default function Result() {
                     <CorticalBrainMap
                       regions={res.brainRegions}
                       activationCurve={activationCurve}
+                      activationCurveByModality={activationCurveByModality}
+                      uploadModality={data.contentType as "text" | "audio" | "video" | "image" | "unknown"}
                       currentTime={isPlayableVideo && activationCurve ? brainMapTime : undefined}
                       hideControls={isPlayableVideo && activationCurve ? true : undefined}
                     />
