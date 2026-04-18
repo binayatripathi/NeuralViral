@@ -406,6 +406,29 @@ export function CorticalBrainMap({
   // anatomical priors and what the upload actually contains.
   const presence = useMemo(() => uploadModalityPresence(uploadModality), [uploadModality]);
 
+  // Detect modality channels that *should* be present for this upload kind
+  // but were omitted from TRIBE's per-modality payload — e.g. a video upload
+  // whose audio track was silent / stripped, so the green channel is dropped.
+  // We surface this in the legend so users don't read the missing channel as
+  // a bug.
+  const missingChannels = useMemo<Array<"text" | "audio" | "video">>(() => {
+    if (!hasModalityCurve) return [];
+    const expected: Array<"text" | "audio" | "video"> =
+      uploadModality === "video" ? ["audio", "video"]
+      : uploadModality === "audio" ? ["audio"]
+      : uploadModality === "image" ? ["video"]
+      : uploadModality === "text" ? ["text"]
+      : [];
+    if (expected.length === 0) return [];
+    const present = { text: false, audio: false, video: false };
+    for (const ch of Object.values(activationCurveByModality!.regions)) {
+      if (ch.text && ch.text.length) present.text = true;
+      if (ch.audio && ch.audio.length) present.audio = true;
+      if (ch.video && ch.video.length) present.video = true;
+    }
+    return expected.filter((m) => !present[m]);
+  }, [hasModalityCurve, activationCurveByModality, uploadModality]);
+
   function modalityIntensity(name: string, total: number): ModalityIntensity {
     if (hasModalityCurve) {
       const ch = findModalityChannels(name, activationCurveByModality!.regions);
@@ -628,6 +651,15 @@ export function CorticalBrainMap({
             R = text · G = audio · B = video
           </span>
         </div>
+        {missingChannels.length > 0 && (
+          <p className="text-[11px] text-amber-300/80 leading-relaxed">
+            {missingChannels.length === 1 && missingChannels[0] === "audio" && uploadModality === "video"
+              ? "No audio detected on this upload — the green (audio) channel is omitted from the brain map."
+              : `No ${missingChannels.join(" or ")} detected on this upload — ${
+                  missingChannels.length === 1 ? "that channel is" : "those channels are"
+                } omitted from the brain map.`}
+          </p>
+        )}
         <p className="text-[11px] text-muted-foreground leading-relaxed">
           {hasModalityCurve
             ? "Per-region color is the additive blend of TRIBE v2's three modality channels — red where text drives the response, green for audio, blue for video."
