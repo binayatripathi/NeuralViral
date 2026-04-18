@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "wouter";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
 } from "recharts";
-import { CorticalSurface } from "@/components/CorticalSurface";
+import { CorticalBrainMap } from "@/components/CorticalBrainMap";
 import {
   ArrowLeft, Brain, Users, Zap, TrendingUp, Sparkles, Share2, MessageSquare, Target,
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
@@ -737,6 +737,11 @@ export default function Result() {
   const [copied, setCopied] = useState(false);
   const [localVariants, setLocalVariants] = useState<Array<{ rank: number; description: string; score: number; improvements: string[]; scoreDelta?: number }> | null>(null);
   const [publisherPanel, setPublisherPanel] = useState<{ variantIndex: number; variant: { description: string; score: number; improvements: string[]; videoUrl?: string }; initialChannelResults?: ChannelPublishResult[] } | null>(null);
+  // Drives the time-synced cortical brain map. When a directly-playable video
+  // is available we mirror the <video> element's currentTime here; otherwise
+  // CorticalBrainMap renders its own scrubber.
+  const [brainMapTime, setBrainMapTime] = useState<number | undefined>(undefined);
+  const brainVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const { data: generatedVariantsData } = useQuery({
     queryKey: ["generated-variants", params.id],
@@ -1070,14 +1075,43 @@ export default function Result() {
                   Cortical Activation Map
                 </CardTitle>
                 <CardDescription>
-                  Brain region activation scores from Stage 1 of the pipeline — lateral view, left hemisphere.
-                  Colors indicate activation level (blue=low, green=mid, red=high).
+                  Predicted cortical response from the TRIBE v2 decoder — switch lateral / medial / dorsal
+                  views and press play to watch regions light up second-by-second along the video timeline.
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                {(() => {
+                  const activationCurve = (res as { activationCurve?: { duration_s: number; regions: Record<string, number[]> } | null }).activationCurve ?? null;
+                  // Show an inline player only when we have a directly playable video
+                  // (uploaded MP4/WebM/MOV/etc.). Social-platform URLs (TikTok / IG /
+                  // YouTube) and stored object-storage paths aren't <video>-playable, so
+                  // we fall back to the brain map's built-in scrubber.
+                  const isPlayableVideo = data.contentType === "video"
+                    && typeof data.url === "string"
+                    && /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(data.url);
+                  return (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div className="flex flex-col justify-center">
-                    <CorticalSurface regions={res.brainRegions} numVertices={res.numVertices ?? undefined} />
+                  <div className="flex flex-col justify-center gap-3">
+                    {isPlayableVideo && activationCurve && (
+                      <div className="rounded-xl overflow-hidden border border-white/10 bg-black">
+                        <video
+                          ref={brainVideoRef}
+                          src={data.url ?? undefined}
+                          controls
+                          playsInline
+                          className="w-full h-auto max-h-[220px] bg-black"
+                          onTimeUpdate={(e) => setBrainMapTime((e.target as HTMLVideoElement).currentTime)}
+                          onSeeked={(e) => setBrainMapTime((e.target as HTMLVideoElement).currentTime)}
+                          onLoadedMetadata={(e) => setBrainMapTime((e.target as HTMLVideoElement).currentTime)}
+                        />
+                      </div>
+                    )}
+                    <CorticalBrainMap
+                      regions={res.brainRegions}
+                      activationCurve={activationCurve}
+                      currentTime={isPlayableVideo && activationCurve ? brainMapTime : undefined}
+                      hideControls={isPlayableVideo && activationCurve ? true : undefined}
+                    />
                   </div>
                   <div className="h-[280px]">
                     <ResponsiveContainer width="100%" height="100%">
@@ -1100,6 +1134,8 @@ export default function Result() {
                     </ResponsiveContainer>
                   </div>
                 </div>
+                  );
+                })()}
                 <TooltipProvider delayDuration={200}>
                   <div className="mt-4 space-y-1.5">
                     {res.brainRegions.map((r: any) => {

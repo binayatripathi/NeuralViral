@@ -805,6 +805,12 @@ async function callModalServices(
     brainRegions: tribeData.brain_regions ?? [],
     corticalVertices,
     numVertices: Number(tribeData.num_vertices ?? (corticalVertices?.length ?? 0)),
+    // Per-second cortical activation curve (TRIBE v2). Optional — when
+    // present, the Result page renders a time-synced cortex animation.
+    // Shape: { duration_s: number, regions: { [name]: number[] } }.
+    activationCurve: (tribeData.activation_curve ?? null) as
+      | { duration_s: number; regions: Record<string, number[]> }
+      | null,
     swarmPersonas,
     cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
     contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
