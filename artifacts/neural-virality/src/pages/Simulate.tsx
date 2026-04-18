@@ -12,6 +12,9 @@ import { cn } from "@/lib/utils";
 import { useUploadContent, useRunSimulation, useGetGpuStatus } from "@/hooks/use-api-facade";
 import { useToast } from "@/hooks/use-toast";
 import { UploadContentBodyContentType } from "@workspace/api-client-react";
+import { FailureCard } from "@/components/FailureCard";
+import { isTransientFailure, type FailureReason } from "@/lib/failureMessages";
+import { csrfFetch } from "@/lib/csrfFetch";
 
 const BASE = (import.meta.env.BASE_URL as string)?.replace(/\/$/, "") ?? "";
 
@@ -57,6 +60,14 @@ interface SseEvent {
   currentStep?: string | null;
   result?: unknown;
   error?: string;
+  failureReason?: FailureReason | string | null;
+}
+
+interface SimulationFailure {
+  failureReason: FailureReason | string;
+  rawMessage: string;
+  /** Set when the failed sim id is known so the retry endpoint can target it. */
+  failedSimulationId: string | null;
 }
 
 export default function Simulate() {
@@ -70,19 +81,47 @@ export default function Simulate() {
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
 
-  const [step, setStep] = useState<"input" | "uploading" | "simulating" | "videoLinkError" | "fileError">("input");
+  const [step, setStep] = useState<
+    "input" | "uploading" | "simulating" | "transientRetry" | "videoLinkError" | "fileError" | "failure"
+  >("input");
   const [simulationId, setSimulationId] = useState<string | null>(null);
   const [sseStatus, setSseStatus] = useState<SseEvent>({});
   const [videoLinkError, setVideoLinkError] = useState<{ message: string; attemptedUrl: string } | null>(null);
   const [fileError, setFileError] = useState<{ message: string; fileName: string; fileSize: number } | null>(null);
+  const [simulationFailure, setSimulationFailure] = useState<SimulationFailure | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const videoUrlAttemptRef = useRef<string | null>(null);
   const fileAttemptRef = useRef<{ name: string; size: number } | null>(null);
+  // True once we've already auto-retried the current attempt — guarantees at
+  // most one silent retry per user-initiated run, even if the SSE reconnects
+  // mid-stream and re-fires the failed event.
+  const autoRetryAttemptedRef = useRef(false);
   const esRef = useRef<EventSource | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const uploadMutation = useUploadContent();
   const runMutation = useRunSimulation();
   const { data: gpuStatus } = useGetGpuStatus({});
+
+  // When the Result page redirects after kicking off a retry, we land on
+  // /simulate?retry=<newSimId> — pick up that id, jump straight to the
+  // streaming progress UI, and strip the query param so a refresh doesn't
+  // re-attach to a stale id.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const retryId = sp.get("retry");
+    if (retryId) {
+      setSimulationId(retryId);
+      setStep("simulating");
+      setSseStatus({});
+      autoRetryAttemptedRef.current = true; // already retried once via the endpoint
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
+
+  // Forward declare for use inside callbacks below.
+  const handleSimulationFailureRef = useRef<((data: SseEvent, simId: string) => void) | null>(null);
 
   const startPolling = React.useCallback((simId: string) => {
     if (pollRef.current) return;
@@ -99,29 +138,13 @@ export default function Simulate() {
         } else if (data.status === "failed") {
           clearInterval(pollRef.current!);
           pollRef.current = null;
-          const errMsg = data.error ?? "An unknown error occurred";
-          const attempted = videoUrlAttemptRef.current;
-          const fileAttempt = fileAttemptRef.current;
-          if (attempted && isVideoFetchErrorMessage(errMsg)) {
-            setStep("videoLinkError");
-            setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
-          } else if (fileAttempt) {
-            setStep("fileError");
-            setFileError({ message: errMsg, fileName: fileAttempt.name, fileSize: fileAttempt.size });
-          } else {
-            setStep("input");
-            toast({
-              title: "Simulation Failed",
-              description: errMsg,
-              variant: "destructive",
-            });
-          }
+          handleSimulationFailureRef.current?.(data, simId);
         }
       } catch {
         /* keep polling */
       }
     }, 3000);
-  }, [setLocation, toast]);
+  }, [setLocation]);
 
   useEffect(() => {
     if (!simulationId || step !== "simulating") return;
@@ -138,23 +161,7 @@ export default function Simulate() {
       } else if (data.status === "failed") {
         es.close();
         if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
-        const errMsg = data.error ?? "An unknown error occurred";
-        const attempted = videoUrlAttemptRef.current;
-        const fileAttempt = fileAttemptRef.current;
-        if (attempted && isVideoFetchErrorMessage(errMsg)) {
-          setStep("videoLinkError");
-          setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
-        } else if (fileAttempt) {
-          setStep("fileError");
-          setFileError({ message: errMsg, fileName: fileAttempt.name, fileSize: fileAttempt.size });
-        } else {
-          setStep("input");
-          toast({
-            title: "Simulation Failed",
-            description: errMsg,
-            variant: "destructive",
-          });
-        }
+        handleSimulationFailureRef.current?.(data, simulationId);
       }
     };
 
@@ -169,6 +176,125 @@ export default function Simulate() {
       if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     };
   }, [simulationId, step, setLocation, toast, startPolling]);
+
+  // POST /api/simulations/:id/retry — fires a fresh pipeline run against the
+  // same upload and streams into the new sim id. Returns null if the call
+  // fails (caller falls back to surfacing the failure card).
+  const retryFailedSimulation = React.useCallback(async (failedSimId: string): Promise<string | null> => {
+    try {
+      const res = await csrfFetch(`${BASE}/api/simulations/${failedSimId}/retry`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { simulationId?: string };
+      return data.simulationId ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Failure handler shared by the SSE listener and the polling fallback.
+  // Decides between the dedicated link/file error UIs and the new generic
+  // failure card, and triggers at most one silent retry for transient
+  // (cold-start) failures.
+  const handleSimulationFailure = React.useCallback(
+    (data: SseEvent, failedSimId: string) => {
+      const errMsg = data.error ?? "An unknown error occurred";
+      const reason = (data.failureReason as FailureReason | undefined) ?? "unknown";
+      const attempted = videoUrlAttemptRef.current;
+      const fileAttempt = fileAttemptRef.current;
+
+      // Existing dedicated UIs win over the generic card — they have
+      // upload-specific guidance ("trim the clip", "make sure the post is
+      // public", etc.) the user needs to fix the input.
+      if (attempted && isVideoFetchErrorMessage(errMsg)) {
+        setStep("videoLinkError");
+        setVideoLinkError({ message: errMsg, attemptedUrl: attempted });
+        return;
+      }
+      if (fileAttempt && reason === "upload_invalid") {
+        setStep("fileError");
+        setFileError({ message: errMsg, fileName: fileAttempt.name, fileSize: fileAttempt.size });
+        return;
+      }
+
+      // Silent single auto-retry for transient cold-start hiccups.
+      if (isTransientFailure(reason) && !autoRetryAttemptedRef.current) {
+        autoRetryAttemptedRef.current = true;
+        setStep("transientRetry");
+        // Small delay so a thundering herd of retries can't pile on right
+        // at the moment Modal is warming up.
+        setTimeout(async () => {
+          const newSimId = await retryFailedSimulation(failedSimId);
+          if (newSimId) {
+            setSimulationId(newSimId);
+            setStep("simulating");
+            setSseStatus({});
+          } else {
+            // Retry endpoint itself failed — fall through to the failure card.
+            setSimulationFailure({
+              failureReason: reason,
+              rawMessage: errMsg,
+              failedSimulationId: failedSimId,
+            });
+            setStep("failure");
+          }
+        }, 1500);
+        return;
+      }
+
+      setSimulationFailure({
+        failureReason: reason,
+        rawMessage: errMsg,
+        failedSimulationId: failedSimId,
+      });
+      setStep("failure");
+    },
+    [retryFailedSimulation],
+  );
+
+  // Keep the ref in sync so the SSE/poll callbacks (declared above) always
+  // call the latest version of the handler with the freshest closure state.
+  useEffect(() => {
+    handleSimulationFailureRef.current = handleSimulationFailure;
+  }, [handleSimulationFailure]);
+
+  const handleManualRetry = React.useCallback(async () => {
+    if (!simulationFailure) return;
+    setRetrying(true);
+    try {
+      // If we know the failed sim id, hit the retry endpoint; otherwise the
+      // failure happened pre-/simulate (e.g. inside upload) so just re-run
+      // the input flow with the current file/url state.
+      if (simulationFailure.failedSimulationId) {
+        const newSimId = await retryFailedSimulation(simulationFailure.failedSimulationId);
+        if (newSimId) {
+          autoRetryAttemptedRef.current = false;
+          setSimulationFailure(null);
+          setSimulationId(newSimId);
+          setSseStatus({});
+          setStep("simulating");
+          return;
+        }
+        toast({
+          title: "Couldn't retry",
+          description: "We couldn't kick off a retry — try the upload again from scratch.",
+          variant: "destructive",
+        });
+        setStep("input");
+        setSimulationFailure(null);
+      } else {
+        setSimulationFailure(null);
+        await handleStart();
+      }
+    } finally {
+      setRetrying(false);
+    }
+    // handleStart is defined below; intentionally not in deps (stable closure
+    // via state already captures what it needs).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simulationFailure, retryFailedSimulation, toast]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop: (acceptedFiles) => setFile(acceptedFiles[0]),
@@ -194,6 +320,8 @@ export default function Simulate() {
     setStep("uploading");
     setVideoLinkError(null);
     setFileError(null);
+    setSimulationFailure(null);
+    autoRetryAttemptedRef.current = false;
 
     const isVideoUrlAttempt =
       inputType === "url" && detectUrlContentType(url) === UploadContentBodyContentType.video;
@@ -448,7 +576,7 @@ export default function Simulate() {
             </motion.div>
           )}
 
-          {(step === "uploading" || step === "simulating") && (
+          {(step === "uploading" || step === "simulating" || step === "transientRetry") && (
             <motion.div
               key="single-processing"
               initial={{ opacity: 0, scale: 0.95 }}
@@ -462,7 +590,11 @@ export default function Simulate() {
               </div>
 
               <h2 className="text-2xl font-bold text-white mb-2">
-                {step === "uploading" ? "Uploading content…" : "Running neural review…"}
+                {step === "uploading"
+                  ? "Uploading content…"
+                  : step === "transientRetry"
+                  ? "Warming up the GPUs…"
+                  : "Running neural review…"}
               </h2>
 
               <div className="max-w-md mx-auto mt-8 space-y-4">
@@ -555,6 +687,37 @@ export default function Simulate() {
                   </Button>
                 </div>
               </div>
+            </motion.div>
+          )}
+
+          {step === "failure" && simulationFailure && (
+            <motion.div
+              key="failure-card"
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="p-8 sm:p-12"
+            >
+              <FailureCard
+                failureReason={simulationFailure.failureReason}
+                rawMessage={simulationFailure.rawMessage}
+                onRetry={handleManualRetry}
+                retrying={retrying}
+                secondaryActions={
+                  <Button
+                    size="lg"
+                    variant="ghost"
+                    onClick={() => {
+                      setSimulationFailure(null);
+                      setStep("input");
+                    }}
+                    className="h-12 px-6 rounded-xl text-white hover:bg-white/10"
+                    data-testid="failure-back-to-input"
+                  >
+                    Choose a different upload
+                  </Button>
+                }
+              />
             </motion.div>
           )}
         </AnimatePresence>

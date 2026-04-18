@@ -5,6 +5,7 @@
  * NeuralViral API
  * OpenAPI spec version: 0.1.0
  */
+import type { SimulationStatusFailureReason } from "./simulationStatusFailureReason";
 import type { SimulationStatusStatus } from "./simulationStatusStatus";
 
 export interface SimulationStatus {
@@ -13,4 +14,6 @@ export interface SimulationStatus {
   progress: number;
   currentStep?: string | null;
   error?: string | null;
+  /** Stable, machine-readable failure code. Set when status is "failed"; the UI uses it to render a friendly headline and to decide whether to silently auto-retry transient hiccups (gpu_cold_start). */
+  failureReason?: SimulationStatusFailureReason;
 }

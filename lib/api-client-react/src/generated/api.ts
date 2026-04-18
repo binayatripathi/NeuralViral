@@ -30,6 +30,7 @@ import type {
   PortalSessionResponse,
   ProductsWithPricesResponse,
   PublishableKeyResponse,
+  RetrySimulationResponse,
   RunAutoResearchIteration200,
   RunAutoResearchIterationBody,
   RunSimulationBody,
@@ -1079,6 +1080,91 @@ export function useGetSimulationStatus<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * Re-runs the simulation pipeline against the original upload referenced by the given simulation id. Returns a *new* simulation id; the frontend should redirect/stream into it. Same auth and rate limits as POST /simulate.
+ * @summary Retry a failed simulation against the same upload
+ */
+export const getRetrySimulationUrl = (id: string) => {
+  return `/api/simulations/${id}/retry`;
+};
+
+export const retrySimulation = async (
+  id: string,
+  options?: RequestInit,
+): Promise<RetrySimulationResponse> => {
+  return customFetch<RetrySimulationResponse>(getRetrySimulationUrl(id), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getRetrySimulationMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof retrySimulation>>,
+    TError,
+    { id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof retrySimulation>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  const mutationKey = ["retrySimulation"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof retrySimulation>>,
+    { id: string }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return retrySimulation(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RetrySimulationMutationResult = NonNullable<
+  Awaited<ReturnType<typeof retrySimulation>>
+>;
+
+export type RetrySimulationMutationError = ErrorType<void>;
+
+/**
+ * @summary Retry a failed simulation against the same upload
+ */
+export const useRetrySimulation = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof retrySimulation>>,
+    TError,
+    { id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof retrySimulation>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  return useMutation(getRetrySimulationMutationOptions(options));
+};
 
 /**
  * @summary Get current user usage stats

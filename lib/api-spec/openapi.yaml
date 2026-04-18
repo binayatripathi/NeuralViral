@@ -254,6 +254,36 @@ paths:
               schema:
                 $ref: "#/components/schemas/SimulationStatus"
 
+  /simulations/{id}/retry:
+    post:
+      operationId: retrySimulation
+      tags: [simulations]
+      summary: Retry a failed simulation against the same upload
+      description: >-
+        Re-runs the simulation pipeline against the original upload referenced
+        by the given simulation id. Returns a *new* simulation id; the
+        frontend should redirect/stream into it. Same auth and rate limits
+        as POST /simulate.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Retry accepted; new simulation started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetrySimulationResponse"
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller does not own the simulation
+        "404":
+          description: Original simulation or upload not found
+
   /usage:
     get:
       operationId: getUsage
@@ -472,6 +502,19 @@ components:
           type: string
       required: [simulationId, status]
 
+    RetrySimulationResponse:
+      type: object
+      properties:
+        simulationId:
+          type: string
+          description: The new simulation id created for the retry.
+        status:
+          type: string
+        retriedFrom:
+          type: string
+          description: The id of the failed simulation this retry was created from.
+      required: [simulationId, status, retriedFrom]
+
     SimulationStatus:
       type: object
       properties:
@@ -488,6 +531,14 @@ components:
         error:
           type: string
           nullable: true
+        failureReason:
+          type: string
+          enum: [gpu_cold_start, gpu_unavailable, upload_invalid, unknown]
+          nullable: true
+          description: >-
+            Stable, machine-readable failure code. Set when status is "failed";
+            the UI uses it to render a friendly headline and to decide whether
+            to silently auto-retry transient hiccups (gpu_cold_start).
       required: [simulationId, status, progress]
 
     BrainRegion:
@@ -625,6 +676,15 @@ components:
           oneOf:
             - $ref: "#/components/schemas/SimulationResult"
             - type: "null"
+        failureReason:
+          type: string
+          enum: [gpu_cold_start, gpu_unavailable, upload_invalid, unknown]
+          nullable: true
+          description: Stable failure code (set when status is "failed").
+        errorMessage:
+          type: string
+          nullable: true
+          description: Raw underlying error message — shown only behind a "Show technical details" toggle.
       required: [id, status, createdAt, contentType]
 
     ListSimulationsResponse:

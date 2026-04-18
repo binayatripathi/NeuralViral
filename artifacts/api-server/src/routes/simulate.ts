@@ -265,6 +265,8 @@ simulateRouter.get("/simulations/:id", async (req: Request, res: Response) => {
       shareToken: sim.shareToken ?? null,
       isWinner: sim.isWinner,
       result: sim.result ?? null,
+      failureReason: sim.status === "failed" ? (sim.failureReason ?? "unknown") : null,
+      errorMessage: sim.status === "failed" ? (sim.errorMessage ?? null) : null,
     });
   } catch (err) {
     console.error("Get simulation error:", err);
@@ -304,6 +306,8 @@ simulateRouter.get("/simulations", async (req: Request, res: Response) => {
           url: up?.url ?? null,
           isWinner: sim.isWinner,
           result: sim.result ?? null,
+          failureReason: sim.status === "failed" ? (sim.failureReason ?? "unknown") : null,
+          errorMessage: sim.status === "failed" ? (sim.errorMessage ?? null) : null,
         };
       }),
     });
@@ -312,6 +316,86 @@ simulateRouter.get("/simulations", async (req: Request, res: Response) => {
     res.status(500).json({ error: "Failed to list simulations" });
   }
 });
+
+// Retry a failed simulation — re-runs the pipeline against the original
+// upload. Used by the friendly failure card on the Simulate / Result pages
+// so a transient Modal/GPU hiccup doesn't waste the user's time.
+//
+// Returns the *new* simulation id; the frontend redirects/streams into it.
+// Same auth + per-minute/per-day rate limits as the original /simulate.
+simulateRouter.post(
+  "/simulations/:id/retry",
+  rateLimit({
+    action: "simulate",
+    perMinute: 5,
+    perDay: 50,
+    proPerMinute: 20,
+    proPerDay: 500,
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      if (!req.isAuthenticated()) {
+        res.status(401).json({ error: "Login required to retry a simulation" });
+        return;
+      }
+      const simId = String(req.params.id);
+      const [original] = await db
+        .select()
+        .from(simulationsTable)
+        .where(eq(simulationsTable.id, simId));
+      if (!original) {
+        res.status(404).json({ error: "Simulation not found" });
+        return;
+      }
+      if (original.userId !== req.user.id) {
+        res.status(403).json({ error: "You do not own this simulation" });
+        return;
+      }
+      // Confirm the underlying upload still exists & is owned by the caller —
+      // the original ownership check on /simulate uses uploads.userId, so we
+      // mirror it here so a deleted upload surfaces a clear 404 instead of
+      // a confusing pipeline error.
+      const [up] = await db
+        .select({ userId: uploadsTable.userId })
+        .from(uploadsTable)
+        .where(eq(uploadsTable.id, original.uploadId));
+      if (!up) {
+        res.status(404).json({ error: "Original upload no longer exists — please re-upload." });
+        return;
+      }
+      if (up.userId !== req.user.id) {
+        res.status(403).json({ error: "You do not own the original upload" });
+        return;
+      }
+
+      const [simulation] = await db
+        .insert(simulationsTable)
+        .values({
+          userId: req.user.id,
+          uploadId: original.uploadId,
+          status: "pending",
+          progress: 0,
+          isDemo: "false",
+        })
+        .returning();
+
+      await db.insert(usageEventsTable).values({
+        userId: req.user.id,
+        simulationId: simulation.id,
+        eventType: "simulation_retried",
+      });
+
+      runSimulationPipeline(simulation.id, original.uploadId, "virality").catch((err) => {
+        console.error(`Simulation ${simulation.id} pipeline error:`, err);
+      });
+
+      res.json({ simulationId: simulation.id, status: "pending", retriedFrom: original.id });
+    } catch (err) {
+      console.error("Retry simulation error:", err);
+      res.status(500).json({ error: "Failed to retry simulation" });
+    }
+  },
+);
 
 // Usage endpoint — kept for back-compat. Always returns unlimited; surfaces credit balance.
 simulateRouter.get("/usage", async (req: Request, res: Response) => {
@@ -335,6 +419,67 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
 // ─── Pipeline ────────────────────────────────────────────────────────────────
 
 type OptimizationGoal = "virality" | "ctr" | "recall";
+
+// Stable, machine-readable codes for the failure card. Keep these in sync
+// with the union documented on `simulationsTable.failureReason` and with the
+// FRIENDLY_FAILURE_MESSAGES map in artifacts/neural-virality/src/lib/failureMessages.ts.
+export type FailureReason =
+  | "gpu_cold_start"
+  | "gpu_unavailable"
+  | "upload_invalid"
+  | "unknown";
+
+/**
+ * Map a raw error from the simulation pipeline (axios/Modal/yt-dlp/etc.) to a
+ * stable code. The Simulate page uses this to:
+ *   - render a friendly headline (no raw HTTP/axios strings)
+ *   - decide whether to silently auto-retry (only `gpu_cold_start`).
+ */
+export function classifyFailureReason(err: unknown): FailureReason {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const lower = msg.toLowerCase();
+
+  // Upload / link-fetch problems — surfaced via prefetchUrlAsBase64 and
+  // socialVideoExtractor. These are user-fixable, never auto-retried.
+  if (
+    /couldn't fetch this video/i.test(msg) ||
+    /100mb cap/i.test(msg) ||
+    /exceeds the .* cap/i.test(msg) ||
+    /private or requires sign-in/i.test(msg) ||
+    /unavailable or has been removed/i.test(msg) ||
+    /geo-blocked/i.test(msg) ||
+    /supported video platform/i.test(msg) ||
+    /resolved video url failed safety checks/i.test(msg) ||
+    /timed out while resolving the video link/i.test(msg) ||
+    /upload not found/i.test(msg)
+  ) {
+    return "upload_invalid";
+  }
+
+  // Cold-start / transient GPU hiccups — these are the ones worth a single
+  // silent auto-retry. Modal returns 5xx / 429 / connection resets when an
+  // instance is warming up or temporarily over-subscribed.
+  const httpMatch = msg.match(/HTTP\s*(\d{3})/i);
+  const httpStatus = httpMatch ? Number(httpMatch[1]) : null;
+  if (
+    httpStatus === 429 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    /cold[- ]?start/i.test(lower) ||
+    /timeout|timed out|etimedout|econnreset|econnrefused|socket hang up/i.test(lower)
+  ) {
+    return "gpu_cold_start";
+  }
+
+  // Anything else from the Modal hop — config missing, 500, or generic
+  // "GPU temporarily unavailable" wrapper from callModalStage.
+  if (/gpu temporarily unavailable|\(modal\) failed|modal endpoints/i.test(lower)) {
+    return "gpu_unavailable";
+  }
+
+  return "unknown";
+}
 
 const REGION_CTR_WEIGHTS: Record<string, number> = {
   "Nucleus Accumbens": 1.4,
@@ -525,11 +670,13 @@ async function runSimulationPipeline(
   } catch (err) {
     console.error("Pipeline error:", err);
     const message = err instanceof Error ? err.message : "Unknown pipeline error";
+    const failureReason = classifyFailureReason(err);
     await db
       .update(simulationsTable)
       .set({
         status: "failed",
         errorMessage: message,
+        failureReason,
         currentStep: null,
       })
       .where(eq(simulationsTable.id, simulationId));

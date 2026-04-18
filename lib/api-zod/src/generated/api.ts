@@ -150,6 +150,21 @@ export const ListSimulationsResponse = zod.object({
           zod.null(),
         ])
         .optional(),
+      failureReason: zod
+        .enum([
+          "gpu_cold_start",
+          "gpu_unavailable",
+          "upload_invalid",
+          "unknown",
+        ])
+        .nullish()
+        .describe('Stable failure code (set when status is \"failed\").'),
+      errorMessage: zod
+        .string()
+        .nullish()
+        .describe(
+          'Raw underlying error message — shown only behind a \"Show technical details\" toggle.',
+        ),
     }),
   ),
 });
@@ -215,6 +230,16 @@ export const GetSimulationResponse = zod.object({
       zod.null(),
     ])
     .optional(),
+  failureReason: zod
+    .enum(["gpu_cold_start", "gpu_unavailable", "upload_invalid", "unknown"])
+    .nullish()
+    .describe('Stable failure code (set when status is \"failed\").'),
+  errorMessage: zod
+    .string()
+    .nullish()
+    .describe(
+      'Raw underlying error message — shown only behind a \"Show technical details\" toggle.',
+    ),
 });
 
 /**
@@ -285,6 +310,16 @@ export const GetSimulationResultResponse = zod.object({
       zod.null(),
     ])
     .optional(),
+  failureReason: zod
+    .enum(["gpu_cold_start", "gpu_unavailable", "upload_invalid", "unknown"])
+    .nullish()
+    .describe('Stable failure code (set when status is \"failed\").'),
+  errorMessage: zod
+    .string()
+    .nullish()
+    .describe(
+      'Raw underlying error message — shown only behind a \"Show technical details\" toggle.',
+    ),
 });
 
 /**
@@ -340,6 +375,30 @@ export const GetSimulationStatusResponse = zod.object({
   progress: zod.number(),
   currentStep: zod.string().nullish(),
   error: zod.string().nullish(),
+  failureReason: zod
+    .enum(["gpu_cold_start", "gpu_unavailable", "upload_invalid", "unknown"])
+    .nullish()
+    .describe(
+      'Stable, machine-readable failure code. Set when status is \"failed\"; the UI uses it to render a friendly headline and to decide whether to silently auto-retry transient hiccups (gpu_cold_start).',
+    ),
+});
+
+/**
+ * Re-runs the simulation pipeline against the original upload referenced by the given simulation id. Returns a *new* simulation id; the frontend should redirect/stream into it. Same auth and rate limits as POST /simulate.
+ * @summary Retry a failed simulation against the same upload
+ */
+export const RetrySimulationParams = zod.object({
+  id: zod.coerce.string(),
+});
+
+export const RetrySimulationResponse = zod.object({
+  simulationId: zod
+    .string()
+    .describe("The new simulation id created for the retry."),
+  status: zod.string(),
+  retriedFrom: zod
+    .string()
+    .describe("The id of the failed simulation this retry was created from."),
 });
 
 /**

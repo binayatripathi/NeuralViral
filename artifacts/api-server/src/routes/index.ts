@@ -85,6 +85,8 @@ router.get("/results/:id", async (req: Request, res: Response) => {
     shareToken: sim.shareToken ?? null,
     isWinner: sim.isWinner,
     result: sim.result ?? null,
+    failureReason: sim.status === "failed" ? (sim.failureReason ?? "unknown") : null,
+    errorMessage: sim.status === "failed" ? (sim.errorMessage ?? null) : null,
   });
 });
 
@@ -174,6 +176,7 @@ router.get("/simulations/:id/stream", async (req: Request, res: Response) => {
       currentStep: sim.currentStep ?? null,
       result: sim.status === "completed" ? sim.result : null,
       error: sim.status === "failed" ? (sim.errorMessage ?? "Unknown error") : null,
+      failureReason: sim.status === "failed" ? (sim.failureReason ?? "unknown") : null,
     });
     if (sim.status === "completed" || sim.status === "failed") {
       cleanup();
@@ -215,6 +218,7 @@ router.get("/simulations/:id/status", async (req: Request, res: Response) => {
     currentStep: sim.currentStep ?? null,
     result: sim.status === "completed" ? sim.result : null,
     error: sim.status === "failed" ? (sim.errorMessage ?? "Unknown error") : null,
+    failureReason: sim.status === "failed" ? (sim.failureReason ?? "unknown") : null,
   });
 });
 

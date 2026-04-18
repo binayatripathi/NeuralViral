@@ -56,6 +56,14 @@ export interface RunSimulationResponse {
   status: string;
 }
 
+export interface RetrySimulationResponse {
+  /** The new simulation id created for the retry. */
+  simulationId: string;
+  status: string;
+  /** The id of the failed simulation this retry was created from. */
+  retriedFrom: string;
+}
+
 export type SimulationStatusStatus =
   (typeof SimulationStatusStatus)[keyof typeof SimulationStatusStatus];
 
@@ -68,12 +76,28 @@ export const SimulationStatusStatus = {
   failed: "failed",
 } as const;
 
+/**
+ * Stable, machine-readable failure code. Set when status is "failed"; the UI uses it to render a friendly headline and to decide whether to silently auto-retry transient hiccups (gpu_cold_start).
+ */
+export type SimulationStatusFailureReason =
+  | (typeof SimulationStatusFailureReason)[keyof typeof SimulationStatusFailureReason]
+  | null;
+
+export const SimulationStatusFailureReason = {
+  gpu_cold_start: "gpu_cold_start",
+  gpu_unavailable: "gpu_unavailable",
+  upload_invalid: "upload_invalid",
+  unknown: "unknown",
+} as const;
+
 export interface SimulationStatus {
   simulationId: string;
   status: SimulationStatusStatus;
   progress: number;
   currentStep?: string | null;
   error?: string | null;
+  /** Stable, machine-readable failure code. Set when status is "failed"; the UI uses it to render a friendly headline and to decide whether to silently auto-retry transient hiccups (gpu_cold_start). */
+  failureReason?: SimulationStatusFailureReason;
 }
 
 export interface BrainRegion {
@@ -142,6 +166,20 @@ export interface SimulationResult {
   miroFishRawOutput: SimulationResultMiroFishRawOutput;
 }
 
+/**
+ * Stable failure code (set when status is "failed").
+ */
+export type SimulationDetailFailureReason =
+  | (typeof SimulationDetailFailureReason)[keyof typeof SimulationDetailFailureReason]
+  | null;
+
+export const SimulationDetailFailureReason = {
+  gpu_cold_start: "gpu_cold_start",
+  gpu_unavailable: "gpu_unavailable",
+  upload_invalid: "upload_invalid",
+  unknown: "unknown",
+} as const;
+
 export interface SimulationDetail {
   id: string;
   status: string;
@@ -153,6 +191,10 @@ export interface SimulationDetail {
   playbackUrl?: string | null;
   shareToken?: string | null;
   result?: SimulationResult | null;
+  /** Stable failure code (set when status is "failed"). */
+  failureReason?: SimulationDetailFailureReason;
+  /** Raw underlying error message — shown only behind a "Show technical details" toggle. */
+  errorMessage?: string | null;
 }
 
 export interface ListSimulationsResponse {

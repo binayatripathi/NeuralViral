@@ -20,6 +20,11 @@ export const simulationsTable = pgTable("simulations", {
   progress: integer("progress").default(0),
   currentStep: text("current_step"),
   errorMessage: text("error_message"),
+  // Stable, machine-readable failure code so the UI can render a friendly,
+  // localized failure card without parsing the raw error message. Set in
+  // tandem with errorMessage by runSimulationPipeline's catch block.
+  // Known values: gpu_cold_start | gpu_unavailable | upload_invalid | unknown
+  failureReason: varchar("failure_reason"),
   isDemo: varchar("is_demo").default("false"),
   // Marked as a Winner — feeds the user's Winning Ads Fingerprint.
   isWinner: boolean("is_winner").notNull().default(false),

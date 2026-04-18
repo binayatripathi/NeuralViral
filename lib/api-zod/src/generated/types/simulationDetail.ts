@@ -5,6 +5,7 @@
  * NeuralViral API
  * OpenAPI spec version: 0.1.0
  */
+import type { SimulationDetailFailureReason } from "./simulationDetailFailureReason";
 import type { SimulationResult } from "./simulationResult";
 
 export interface SimulationDetail {
@@ -18,4 +19,8 @@ export interface SimulationDetail {
   playbackUrl?: string | null;
   shareToken?: string | null;
   result?: SimulationResult | null;
+  /** Stable failure code (set when status is "failed"). */
+  failureReason?: SimulationDetailFailureReason;
+  /** Raw underlying error message — shown only behind a "Show technical details" toggle. */
+  errorMessage?: string | null;
 }

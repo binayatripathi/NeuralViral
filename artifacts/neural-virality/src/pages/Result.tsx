@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { useParams, Link } from "wouter";
+import { useParams, Link, useLocation } from "wouter";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip as RechartsTooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Cell,
@@ -27,6 +27,8 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { VideoGeneratorPanel } from "@/components/VideoGeneratorPanel";
+import { FailureCard } from "@/components/FailureCard";
+import { csrfFetch } from "@/lib/csrfFetch";
 
 const BRAIN_CATEGORY_COLORS: Record<string, string> = {
   visual: "#818cf8",
@@ -835,10 +837,12 @@ function RealWorldPerformance({ pv, onSync }: { pv: PublishedVariant; onSync: ()
 
 export default function Result() {
   const params = useParams();
+  const [, setLocation] = useLocation();
   const shareToken = typeof window !== "undefined"
     ? (new URLSearchParams(window.location.search)).get("token") ?? undefined
     : undefined;
   const { data, isLoading, error } = useGetSimulationResult(params.id || "", shareToken ? { token: shareToken } : undefined);
+  const [retryingFailed, setRetryingFailed] = useState(false);
   const { isAuthenticated } = useAuth();
   const { data: usageData } = useGetUsage();
   const { toast } = useToast();
@@ -968,6 +972,72 @@ export default function Result() {
     return (
       <div className="flex-1 flex items-center justify-center min-h-[50vh]">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
+      </div>
+    );
+  }
+
+  // Failed simulation — render the branded failure card with one-click retry.
+  // Owners get the retry endpoint; share-token viewers can only see the
+  // friendly explanation and head back home (retry would require the owner's
+  // session anyway).
+  if (data && data.status === "failed") {
+    const isOwnerView = !shareToken;
+    const handleRetryFromResult = async () => {
+      if (!params.id) return;
+      setRetryingFailed(true);
+      try {
+        const resp = await csrfFetch(`${BASE}/api/simulations/${params.id}/retry`, {
+          method: "POST",
+          credentials: "include",
+        });
+        if (!resp.ok) {
+          toast({
+            title: "Couldn't retry",
+            description: "We couldn't kick off a retry — try the upload again from scratch.",
+            variant: "destructive",
+          });
+          return;
+        }
+        const body = (await resp.json()) as { simulationId?: string };
+        if (body.simulationId) {
+          // Hop to the Simulate page with the new sim id streaming, so the
+          // user gets the live progress UI rather than landing on another
+          // empty Result page.
+          setLocation(`/simulate?retry=${body.simulationId}`);
+        }
+      } catch {
+        toast({
+          title: "Couldn't retry",
+          description: "Network hiccup while retrying — please try again.",
+          variant: "destructive",
+        });
+      } finally {
+        setRetryingFailed(false);
+      }
+    };
+
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8 min-h-[50vh]">
+        <FailureCard
+          failureReason={data.failureReason ?? "unknown"}
+          rawMessage={data.errorMessage ?? null}
+          onRetry={isOwnerView ? handleRetryFromResult : () => setLocation("/")}
+          retrying={retryingFailed}
+          retryDisabledReason={
+            isOwnerView ? null : "Sign in as the owner of this review to retry."
+          }
+          secondaryActions={
+            <Link href="/">
+              <Button
+                size="lg"
+                variant="ghost"
+                className="h-12 px-6 rounded-xl text-white hover:bg-white/10"
+              >
+                Back to Review
+              </Button>
+            </Link>
+          }
+        />
       </div>
     );
   }
