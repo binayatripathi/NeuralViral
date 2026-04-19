@@ -216,6 +216,9 @@ export default function Dashboard() {
   const winners = summary?.winners ?? 0;
   const avgScore = summary?.avgNeuralViralityScore;
   const credits = summary?.credits ?? 0;
+  const isUnlimited = Boolean(
+    (summary as { unlimited?: boolean } | undefined)?.unlimited,
+  );
   const tier = summary?.tier ?? "free";
 
   const isEmptyHistory = !listLoading && totalReviews === 0;
@@ -251,8 +254,8 @@ export default function Dashboard() {
             accent: "text-purple-300",
           },
           {
-            label: `Credits · ${tier}`,
-            value: credits.toString(),
+            label: `Credits · ${isUnlimited ? "unlimited" : tier}`,
+            value: isUnlimited ? "Unlimited" : credits.toString(),
             icon: CreditCard,
             accent: "text-green-300",
           },

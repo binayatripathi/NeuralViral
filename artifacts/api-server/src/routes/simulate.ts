@@ -21,9 +21,11 @@ import {
   isSupportedSocialVideoUrl,
   resolveSocialVideoUrl,
   extractFrameThumbnails,
+  extractAudioTrack,
   downloadViaYtDlp,
   type VideoFrameThumbnail,
 } from "../lib/socialVideoExtractor";
+import { isUnlimitedEmail, UNLIMITED_BALANCE_SENTINEL } from "../lib/devUsers";
 import { getCachedVideo, setCachedVideo } from "../lib/videoBytesCache";
 import { computeFingerprintSimilarity, getUserFingerprint } from "../lib/fingerprint";
 
@@ -337,6 +339,8 @@ simulateRouter.get("/simulations", async (req: Request, res: Response) => {
       .from(usersTable)
       .where(eq(usersTable.id, req.user.id));
 
+    const isUnlimited = isUnlimitedEmail(req.user.email);
+
     res.json({
       simulations: pageSims.map((sim) => {
         const up = map.get(sim.uploadId);
@@ -365,7 +369,8 @@ simulateRouter.get("/simulations", async (req: Request, res: Response) => {
         winners: stats?.winners ?? 0,
         avgNeuralViralityScore:
           stats?.avgScore != null ? Math.round(Number(stats.avgScore) * 10) / 10 : null,
-        credits: user?.improvementCreditsBalance ?? 0,
+        credits: isUnlimited ? UNLIMITED_BALANCE_SENTINEL : (user?.improvementCreditsBalance ?? 0),
+        unlimited: isUnlimited,
         tier: user?.tier ?? "free",
       },
       hasMore,
@@ -466,11 +471,13 @@ simulateRouter.get("/usage", async (req: Request, res: Response) => {
     .select()
     .from(usersTable)
     .where(eq(usersTable.id, req.user.id));
+  const isUnlimited = isUnlimitedEmail(req.user.email);
   res.json({
     used: user?.simulationsUsedThisMonth ?? 0,
     limit: null,
     tier: user?.tier ?? "free",
-    credits: user?.improvementCreditsBalance ?? 0,
+    credits: isUnlimited ? UNLIMITED_BALANCE_SENTINEL : (user?.improvementCreditsBalance ?? 0),
+    unlimited: isUnlimited,
     resetDate: null,
   });
 });
@@ -800,10 +807,34 @@ interface PrefetchedMedia {
   base64: string | null;
   /** Public URLs of thumbnails extracted from a social video URL — null otherwise. */
   socialVideoFrames: SocialVideoFramePersisted[] | null;
+  /** Public URL of the original audio track (AAC/m4a) — null if no audio. */
+  originalAudioUrl: string | null;
 }
 
 // Singleton — wraps the GCS client with our public/private bucket helpers.
 const objectStorageService = new ObjectStorageService();
+
+/**
+ * Best-effort: identify the social platform a URL points to so MiroFish can
+ * weight personas toward that platform's typical viewer mix. Returns null
+ * for non-social or non-URL inputs.
+ */
+function inferSocialPlatform(rawUrl: string | null): string | null {
+  if (!rawUrl) return null;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^(m|www|mobile|web)\./, "");
+    if (/(^|\.)tiktok\.com$/.test(host)) return "TikTok";
+    if (/(^|\.)instagram\.com$/.test(host)) return "Instagram";
+    if (/(^|\.)(youtube\.com|youtu\.be)$/.test(host)) return "YouTube";
+    if (/(^|\.)(facebook\.com|fb\.watch)$/.test(host)) return "Facebook";
+    if (/(^|\.)(twitter\.com|x\.com)$/.test(host)) return "X";
+    if (/(^|\.)vimeo\.com$/.test(host)) return "Vimeo";
+    if (/(^|\.)linkedin\.com$/.test(host)) return "LinkedIn";
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Upload extracted JPEG frames to the public bucket and return descriptors
@@ -830,11 +861,31 @@ async function uploadFramesToPublicStorage(
   );
 }
 
+/**
+ * Best-effort: extract + persist the original audio track for a video buffer
+ * so the Result page's frame strip can play synchronized audio. Returns null
+ * if the source has no audio stream or any step (extract / upload) fails.
+ */
+async function extractAndUploadAudio(bytes: Buffer): Promise<string | null> {
+  try {
+    const audio = await extractAudioTrack(bytes);
+    if (!audio) return null;
+    return await objectStorageService.uploadPublicAsset({
+      bytes: audio.aac,
+      contentType: "audio/mp4",
+      subpath: `social-audio/${randomUUID()}.m4a`,
+    });
+  } catch (err) {
+    console.error("[NeuralViral] audio extraction/upload failed:", err);
+    return null;
+  }
+}
+
 async function prefetchUrlAsBase64(
   url: string | null,
   contentType: string,
 ): Promise<PrefetchedMedia> {
-  if (!url) return { base64: null, socialVideoFrames: null };
+  if (!url) return { base64: null, socialVideoFrames: null, originalAudioUrl: null };
 
   if (contentType === "text") {
     try {
@@ -844,9 +895,10 @@ async function prefetchUrlAsBase64(
       return {
         base64: Buffer.from(text, "utf8").toString("base64"),
         socialVideoFrames: null,
+        originalAudioUrl: null,
       };
     } catch {
-      return { base64: null, socialVideoFrames: null };
+      return { base64: null, socialVideoFrames: null, originalAudioUrl: null };
     }
   }
 
@@ -859,7 +911,11 @@ async function prefetchUrlAsBase64(
     // shelling out to yt-dlp + redownloading up to 100MB.
     const cached = getCachedVideo(url);
     if (cached) {
-      return { base64: cached.base64, socialVideoFrames: cached.frames };
+      return {
+        base64: cached.base64,
+        socialVideoFrames: cached.frames,
+        originalAudioUrl: cached.audioUrl,
+      };
     }
 
     const resolved = await resolveSocialVideoUrl(url);
@@ -908,23 +964,29 @@ async function prefetchUrlAsBase64(
       bytes = resolved.bytes;
     }
     const base64 = bytes.toString("base64");
-    // Best-effort thumbnail strip. Failures inside extractFrameThumbnails
-    // (or the public-storage upload step) resolve to null so a missing strip
-    // never breaks the simulation.
+    // Best-effort thumbnail strip + audio extraction in parallel. Failures
+    // inside either resolve to null so a missing strip / audio never breaks
+    // the simulation.
     let persistedFrames: SocialVideoFramePersisted[] | null = null;
-    try {
-      const frames = await extractFrameThumbnails(bytes, {
-        count: 10,
-        durationHintSec: resolved.durationSec,
-      });
-      if (frames.length > 0) {
-        persistedFrames = await uploadFramesToPublicStorage(frames);
+    let originalAudioUrl: string | null = null;
+    const [framesResult, audioResult] = await Promise.allSettled([
+      extractFrameThumbnails(bytes, { count: 10, durationHintSec: resolved.durationSec }),
+      extractAndUploadAudio(bytes),
+    ]);
+    if (framesResult.status === "fulfilled" && framesResult.value.length > 0) {
+      try {
+        persistedFrames = await uploadFramesToPublicStorage(framesResult.value);
+      } catch (err) {
+        console.error("[NeuralViral] frame upload failed:", err);
       }
-    } catch (err) {
-      console.error("[NeuralViral] frame extraction/upload failed:", err);
+    } else if (framesResult.status === "rejected") {
+      console.error("[NeuralViral] frame extraction failed:", framesResult.reason);
     }
-    setCachedVideo(url, base64, persistedFrames);
-    return { base64, socialVideoFrames: persistedFrames };
+    if (audioResult.status === "fulfilled") {
+      originalAudioUrl = audioResult.value;
+    }
+    setCachedVideo(url, base64, persistedFrames, originalAudioUrl);
+    return { base64, socialVideoFrames: persistedFrames, originalAudioUrl };
   }
 
   // Direct media URL (image, audio, or non-social video host) — stream as before.
@@ -933,20 +995,30 @@ async function prefetchUrlAsBase64(
   try {
     if (contentType === "video") {
       const bytes = await streamUrlToBuffer(url, MAX_MEDIA_BYTES, 30_000);
-      let frames: VideoFrameThumbnail[] = [];
-      try {
-        frames = await extractFrameThumbnails(bytes, { count: 10 });
-      } catch (err) {
-        console.error("[NeuralViral] frame extraction failed:", err);
+      let persistedFrames: SocialVideoFramePersisted[] | null = null;
+      let originalAudioUrl: string | null = null;
+      const [framesResult, audioResult] = await Promise.allSettled([
+        extractFrameThumbnails(bytes, { count: 10 }),
+        extractAndUploadAudio(bytes),
+      ]);
+      if (framesResult.status === "fulfilled" && framesResult.value.length > 0) {
+        try {
+          persistedFrames = await uploadFramesToPublicStorage(framesResult.value);
+        } catch (err) {
+          console.error("[NeuralViral] frame upload failed:", err);
+        }
       }
+      if (audioResult.status === "fulfilled") originalAudioUrl = audioResult.value;
       return {
         base64: bytes.toString("base64"),
-        socialVideoFrames: frames.length > 0 ? frames : null,
+        socialVideoFrames: persistedFrames,
+        originalAudioUrl,
       };
     }
     return {
       base64: await streamUrlToBase64(url, MAX_MEDIA_BYTES, 30_000),
       socialVideoFrames: null,
+      originalAudioUrl: null,
     };
   } catch (err) {
     if (contentType === "video") {
@@ -955,7 +1027,7 @@ async function prefetchUrlAsBase64(
         `Couldn't fetch this video — make sure the link is public and under 100MB. (${msg})`,
       );
     }
-    return { base64: null, socialVideoFrames: null };
+    return { base64: null, socialVideoFrames: null, originalAudioUrl: null };
   }
 }
 
@@ -1010,23 +1082,33 @@ async function callModalServices(
 
   let file_b64: string | null;
   let socialVideoFrames: SocialVideoFramePersisted[] | null = null;
+  let originalAudioUrl: string | null = null;
   if (up.filePath) {
     // Read once as a Buffer so video uploads can also produce a frame strip
-    // (same UX as social links and direct video URLs).
+    // + companion audio track (same UX as social links and direct video URLs).
     const buf = await readStorageObjectAsBuffer(up.filePath);
     file_b64 = buf ? buf.toString("base64") : null;
     if (buf && up.contentType === "video") {
-      try {
-        const frames = await extractFrameThumbnails(buf, { count: 10 });
-        if (frames.length > 0) socialVideoFrames = frames;
-      } catch (err) {
-        console.error("[NeuralViral] frame extraction failed:", err);
+      const [framesResult, audioResult] = await Promise.allSettled([
+        extractFrameThumbnails(buf, { count: 10 }),
+        extractAndUploadAudio(buf),
+      ]);
+      if (framesResult.status === "fulfilled" && framesResult.value.length > 0) {
+        try {
+          socialVideoFrames = await uploadFramesToPublicStorage(framesResult.value);
+        } catch (err) {
+          console.error("[NeuralViral] frame upload failed:", err);
+        }
+      } else if (framesResult.status === "rejected") {
+        console.error("[NeuralViral] frame extraction failed:", framesResult.reason);
       }
+      if (audioResult.status === "fulfilled") originalAudioUrl = audioResult.value;
     }
   } else {
     const prefetched = await prefetchUrlAsBase64(up.url ?? null, up.contentType);
     file_b64 = prefetched.base64;
     socialVideoFrames = prefetched.socialVideoFrames;
+    originalAudioUrl = prefetched.originalAudioUrl;
   }
 
   const payload = { file_b64, url: null, content_type: up.contentType };
@@ -1101,10 +1183,34 @@ async function callModalServices(
 
   // Stage 2 — MiroFish
   await onStatus?.("running_mirofish", 55, "MiroFish: Running GPU-accelerated multi-agent swarm simulation…");
+  // Bias the 20-persona swarm toward this video's inferred audience instead of
+  // a generic cross-section. Pull whatever signal TRIBE returned (topic /
+  // platform / target_audience / tone) and forward it to MiroFish so the
+  // sampled personas reflect the people most likely to actually see the post.
+  const tribeSummary =
+    (tribeData.content_summary as Record<string, unknown> | undefined) ??
+    (tribeData as Record<string, unknown>);
+  const inferredPlatform =
+    (tribeSummary?.platform as string | undefined) ??
+    inferSocialPlatform(up.url ?? null);
+  const inferredTopic = (tribeSummary?.topic as string | undefined) ?? "";
+  const inferredAudience =
+    (tribeSummary?.target_audience as string | undefined) ??
+    (tribeSummary?.audience as string | undefined) ??
+    "";
+  const inferredTone = (tribeSummary?.tone as string | undefined) ?? "";
+  const audienceParts = [inferredAudience, inferredPlatform ? `${inferredPlatform} viewers` : "", inferredTopic, inferredTone]
+    .map((s) => (s ?? "").trim())
+    .filter(Boolean);
   const mirofishPayload = {
     ...payload,
     tribe_score: Number(tribeData.score ?? tribeData.neural_virality_score ?? 70),
-    content_description: `${up.contentType} advertisement`,
+    content_description: `${up.contentType} advertisement${inferredTopic ? ` about ${inferredTopic}` : ""}`,
+    target_audience: audienceParts.length > 0 ? audienceParts.join(" · ") : null,
+    target_platform: inferredPlatform ?? null,
+    content_topic: inferredTopic || null,
+    content_tone: inferredTone || null,
+    bias_personas_to_audience: true,
   };
   const mirofishData = await callModalStage<Record<string, unknown>>("mirofish", mirofishEndpoint, mirofishPayload, 240_000);
 
@@ -1117,7 +1223,7 @@ async function callModalServices(
     virality_velocity: Number((mirofishData as { virality_velocity?: number }).virality_velocity ?? 0.5),
     share_probability: Number((mirofishData as { share_probability?: number }).share_probability ?? 0.4),
     swarm_reactions: swarmReactions,
-    num_variants: 3,
+    num_variants: 2,
     // Winning Ads Fingerprint target — when present, AutoResearch biases
     // generated variants toward this user's historical winning brain-region
     // pattern instead of generic high-NVS optimization.
@@ -1206,11 +1312,17 @@ async function callModalServices(
       | null,
     swarmPersonas,
     cascadeTimeline: (mirofishData as { cascade_timeline?: unknown[] }).cascade_timeline ?? [],
-    contentVariants: (autoData as { content_variants?: unknown[] }).content_variants ?? [],
+    // Cap at 2 variants — the Result page renders these in a 2-column grid and
+    // the AutoResearch endpoint may still return 3 from older deployments.
+    contentVariants: ((autoData as { content_variants?: unknown[] }).content_variants ?? []).slice(0, 2),
     // Evenly-spaced JPEG thumbnails extracted from a social-platform video link
     // (TikTok / IG / YouTube / etc). Null for uploaded files and other media —
     // those play directly in a <video> element so no companion strip is needed.
     socialVideoFrames,
+    // Public URL of the original audio track, persisted alongside the frame
+    // strip so the Result page can play synchronized audio while scrubbing.
+    // Null when the source has no audio stream or extraction failed.
+    originalAudioUrl,
     tribeRawOutput: tribeData,
     miroFishRawOutput: mirofishData,
   };

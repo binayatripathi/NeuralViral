@@ -446,6 +446,65 @@ export async function extractFrameThumbnails(
   }
 }
 
+/**
+ * Extract a compressed AAC audio track from an in-memory video buffer so the
+ * Result page's social-link frame strip can play synchronized original audio.
+ *
+ * Best-effort: returns `null` if the source has no audio stream or any
+ * ffmpeg/ffprobe step fails — a missing audio track must never break the
+ * simulation. Output is mono 22.05 kHz / 64 kbps to keep the persisted file
+ * tiny (a 60 s clip lands around ~500 KB).
+ */
+export async function extractAudioTrack(
+  videoBytes: Buffer,
+): Promise<{ aac: Buffer } | null> {
+  const tmpDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), `nv-audio-${crypto.randomBytes(4).toString("hex")}-`),
+  );
+  const inPath = path.join(tmpDir, "in.mp4");
+  const outPath = path.join(tmpDir, "out.m4a");
+  try {
+    await fs.promises.writeFile(inPath, videoBytes);
+    // Probe for an audio stream first — many social videos (silent TikToks,
+    // muted Reels) have none, in which case we skip the encode entirely.
+    const probe = await spawnBinary(
+      "ffprobe",
+      [
+        "-v", "error",
+        "-select_streams", "a:0",
+        "-show_entries", "stream=codec_type",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        inPath,
+      ],
+      10_000,
+    );
+    if (probe.code !== 0 || probe.stdout.trim() !== "audio") return null;
+
+    const { code } = await spawnBinary(
+      "ffmpeg",
+      [
+        "-y", "-loglevel", "error",
+        "-i", inPath,
+        "-vn",
+        "-ac", "1",
+        "-ar", "22050",
+        "-c:a", "aac",
+        "-b:a", "64k",
+        outPath,
+      ],
+      30_000,
+    );
+    if (code !== 0) return null;
+    const buf = await fs.promises.readFile(outPath);
+    if (buf.length === 0) return null;
+    return { aac: buf };
+  } catch {
+    return null;
+  } finally {
+    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function mapYtDlpError(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower.includes("100mb") || lower.includes("max-filesize") || lower.includes("file is larger")) {

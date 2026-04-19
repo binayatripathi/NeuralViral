@@ -530,27 +530,63 @@ export function CorticalBrainMap({
 
           <CortexOutline view={view} />
 
-          {/* Hotspots — additive blending via lighten-style group */}
+          {/* Hotspots — Tribe v2 time-driven pulsing ripples.
+              Replaces the prior pair of static radial circles with up to three
+              concentric ripples that expand outward and fade. The pulse rate
+              scales with the region's current activation intensity so quiet
+              regions glow gently while spikes broadcast big rings. SMIL is used
+              over CSS keyframes so the animation lives inside the SVG and
+              respects mixBlendMode + the cortex-glow filter. */}
           <g style={{ mixBlendMode: "screen" as const }}>
             {drawList.map((r, i) => {
-              const radius = r.anchor.r * (1 + r.intensity * 0.25);
+              const baseR = r.anchor.r * (1 + r.intensity * 0.25);
+              // Pulse period: faster at high intensity (1.6s) → slower at rest (3.2s).
+              const period = (3.2 - r.intensity * 1.6).toFixed(2);
+              const ringCount = r.intensity > 0.5 ? 3 : r.intensity > 0.2 ? 2 : 1;
+              const fillId = `url(#hot-${view}-${i})`;
               return (
                 <g key={`spot-${i}`}>
+                  {/* Steady inner glow — preserves a readable "where" for the
+                      region even when ripples are mid-fade. */}
                   <circle
                     cx={r.anchor.cx}
                     cy={r.anchor.cy}
-                    r={radius * 1.15}
-                    fill={`url(#hot-${view}-${i})`}
+                    r={baseR * 0.55}
+                    fill={fillId}
                     filter="url(#cortex-glow)"
-                    opacity={0.35 + r.intensity * 0.65}
+                    opacity={0.35 + r.intensity * 0.55}
                   />
-                  <circle
-                    cx={r.anchor.cx}
-                    cy={r.anchor.cy}
-                    r={radius * 0.65}
-                    fill={`url(#hot-${view}-${i})`}
-                    opacity={0.5 + r.intensity * 0.5}
-                  />
+                  {/* Expanding ripples — staggered begin times for a heartbeat
+                      cadence. Each ripple grows to ~1.9× the base radius and
+                      fades to 0 over `period` seconds. */}
+                  {Array.from({ length: ringCount }).map((_, k) => (
+                    <circle
+                      key={`rip-${i}-${k}`}
+                      cx={r.anchor.cx}
+                      cy={r.anchor.cy}
+                      r={baseR * 0.6}
+                      fill="none"
+                      stroke={fillId}
+                      strokeWidth={2 + r.intensity * 2.5}
+                      opacity={0}
+                    >
+                      <animate
+                        attributeName="r"
+                        from={baseR * 0.55}
+                        to={baseR * 1.9}
+                        dur={`${period}s`}
+                        begin={`${(k * Number(period)) / ringCount}s`}
+                        repeatCount="indefinite"
+                      />
+                      <animate
+                        attributeName="opacity"
+                        values={`${0.55 + r.intensity * 0.4};0`}
+                        dur={`${period}s`}
+                        begin={`${(k * Number(period)) / ringCount}s`}
+                        repeatCount="indefinite"
+                      />
+                    </circle>
+                  ))}
                 </g>
               );
             })}

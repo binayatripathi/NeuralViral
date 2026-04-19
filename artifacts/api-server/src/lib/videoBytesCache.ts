@@ -23,6 +23,7 @@ interface CachedFrame {
 interface Entry {
   base64: string;
   frames: CachedFrame[] | null;
+  audioUrl: string | null;
   bytes: number;
   expiresAt: number;
 }
@@ -88,7 +89,7 @@ export function canonicalizeVideoUrl(rawUrl: string): string {
 
 export function getCachedVideo(
   rawUrl: string,
-): { base64: string; frames: CachedFrame[] | null } | null {
+): { base64: string; frames: CachedFrame[] | null; audioUrl: string | null } | null {
   const now = Date.now();
   evictExpired(now);
   const key = canonicalizeVideoUrl(rawUrl);
@@ -102,7 +103,7 @@ export function getCachedVideo(
   // Refresh LRU position.
   cache.delete(key);
   cache.set(key, entry);
-  return { base64: entry.base64, frames: entry.frames };
+  return { base64: entry.base64, frames: entry.frames, audioUrl: entry.audioUrl };
 }
 
 export function getCachedVideoBase64(rawUrl: string): string | null {
@@ -113,6 +114,7 @@ export function setCachedVideo(
   rawUrl: string,
   base64: string,
   frames: CachedFrame[] | null,
+  audioUrl: string | null = null,
 ): void {
   const now = Date.now();
   evictExpired(now);
@@ -125,12 +127,12 @@ export function setCachedVideo(
     totalBytes -= existing.bytes;
   }
   evictUntilFits(bytes);
-  cache.set(key, { base64, frames, bytes, expiresAt: now + TTL_MS });
+  cache.set(key, { base64, frames, audioUrl, bytes, expiresAt: now + TTL_MS });
   totalBytes += bytes;
 }
 
 export function setCachedVideoBase64(rawUrl: string, base64: string): void {
-  setCachedVideo(rawUrl, base64, null);
+  setCachedVideo(rawUrl, base64, null, null);
 }
 
 export function _resetVideoBytesCacheForTests(): void {

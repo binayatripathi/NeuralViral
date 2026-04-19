@@ -10,7 +10,7 @@ import {
   Download, Check, RefreshCw, Lock, Send, X, Calendar, BarChart2, TrendingDown, Minus,
   Award, ChevronDown, ChevronUp, FileText, Tv2, Mic, Hash, Clock, MonitorPlay, CheckCircle2, XCircle, Info,
   Heart, MessageCircle, ArrowRightCircle, ThumbsDown, Repeat2, MessagesSquare, Lightbulb, UserPlus,
-  Play, Pause,
+  Play, Pause, Youtube, Instagram, Music2, Globe, Twitter, Facebook, Linkedin,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -117,6 +117,54 @@ interface PublishedVariant {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+
+// Maps the hostname of a content URL to a human-readable platform name. Kept
+// permissive: anything we don't recognize falls through to `null` so the UI
+// renders a generic "Web" label.
+function inferPlatformFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const h = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    if (h.includes("tiktok.com")) return "TikTok";
+    if (h.includes("instagram.com")) return "Instagram";
+    if (h.includes("youtube.com") || h.includes("youtu.be")) return "YouTube";
+    if (h.includes("twitter.com") || h.includes("x.com")) return "X";
+    if (h.includes("facebook.com") || h.includes("fb.watch")) return "Facebook";
+    if (h.includes("linkedin.com")) return "LinkedIn";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// Best-effort short label for the source — usually the URL path's last segment
+// with separators normalized. Falls back to the bare hostname so the row never
+// renders blank when the URL is opaque (e.g. a bare home page).
+function sourceTitleFromUrl(url: string | null | undefined): string {
+  if (!url) return "Original content";
+  try {
+    const u = new URL(url);
+    const seg = u.pathname.split("/").filter(Boolean).pop();
+    if (seg) {
+      return decodeURIComponent(seg).replace(/[-_]+/g, " ").slice(0, 80);
+    }
+    return u.hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+function platformIconFor(platform: string | null) {
+  switch (platform) {
+    case "YouTube": return Youtube;
+    case "Instagram": return Instagram;
+    case "TikTok": return Music2;
+    case "X": return Twitter;
+    case "Facebook": return Facebook;
+    case "LinkedIn": return Linkedin;
+    default: return Globe;
+  }
+}
 
 async function fetchPostizConnection() {
   const res = await fetch(`${BASE}/api/postiz/connection`, { credentials: "include" });
@@ -861,6 +909,10 @@ export default function Result() {
   const [stripTime, setStripTime] = useState(0);
   const [stripPlaying, setStripPlaying] = useState(false);
   const stripDurationRef = useRef(0);
+  // Plays the original audio track in lockstep with the frame strip clock so
+  // social-link reviews feel like a real video player. Muted/null when the
+  // simulation has no `originalAudioUrl` (audio-less videos, older runs).
+  const stripAudioRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     if (!stripPlaying) return;
     if (stripDurationRef.current <= 0) {
@@ -891,6 +943,30 @@ export default function Result() {
     return () => cancelAnimationFrame(raf);
   }, [stripPlaying]);
 
+  // Mirror the strip clock onto the original-audio <audio> element. We only
+  // resync when the strip and audio drift by more than 0.25s — playing the
+  // <audio> element naturally advances its own currentTime, so we'd otherwise
+  // fight it every animation frame.
+  useEffect(() => {
+    const a = stripAudioRef.current;
+    if (!a) return;
+    if (Math.abs(a.currentTime - stripTime) > 0.25) {
+      try { a.currentTime = stripTime; } catch { /* element not ready yet */ }
+    }
+  }, [stripTime]);
+  useEffect(() => {
+    const a = stripAudioRef.current;
+    if (!a) return;
+    if (stripPlaying) {
+      try { a.currentTime = stripTime; } catch { /* not loaded */ }
+      a.play().catch(() => { /* autoplay/codec — silent skip */ });
+    } else {
+      a.pause();
+    }
+  // We intentionally exclude stripTime so we don't restart audio on every tick.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stripPlaying]);
+
   const { data: generatedVariantsData } = useQuery({
     queryKey: ["generated-variants", params.id],
     queryFn: async () => {
@@ -915,7 +991,10 @@ export default function Result() {
   });
 
   const creditsBalance = ((usageData as unknown as { credits?: number })?.credits) ?? 0;
-  const canImprove = isAuthenticated && creditsBalance >= 2;
+  const isUnlimitedCredits = Boolean(
+    (usageData as unknown as { unlimited?: boolean })?.unlimited,
+  );
+  const canImprove = isAuthenticated && (isUnlimitedCredits || creditsBalance >= 2);
 
   const { data: publishedVariants, refetch: refetchPublished } = useQuery({
     queryKey: ["published-variants", params.id],
@@ -1132,6 +1211,63 @@ export default function Result() {
 
         <motion.div variants={containerVariants} initial="hidden" animate="visible" className="space-y-6">
 
+          {/* Original Source — link, platform, short description.
+              Renders for any review whose upload came from a public URL so the
+              user can jump back to (or share) the original post. */}
+          {data.url && (
+            <motion.div variants={itemVariants}>
+              {(() => {
+                const sourcePlatform =
+                  res.contentSummary?.platform ?? inferPlatformFromUrl(data.url);
+                const sourceTitle = sourceTitleFromUrl(data.url);
+                // Short "About this video" line — prefers the TRIBE-extracted
+                // topic, falls back to a generic descriptor so the row never
+                // collapses into just a URL slug.
+                const sourceDescription =
+                  res.contentSummary?.topic ??
+                  (sourcePlatform
+                    ? `Original ${sourcePlatform} post`
+                    : "Original post from the open web");
+                const PlatformIcon = platformIconFor(sourcePlatform);
+                return (
+                  <Card className="border-white/10 bg-white/5">
+                    <CardContent className="p-4 sm:p-5">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-primary/20 to-accent/20 border border-white/10 flex items-center justify-center shrink-0">
+                            <PlatformIcon className="w-5 h-5 text-primary" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">
+                              Original Source · {sourcePlatform ?? "Web"}
+                            </p>
+                            <p className="text-sm font-semibold text-white truncate" title={sourceTitle}>
+                              {sourceTitle}
+                            </p>
+                            <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2" title={sourceDescription}>
+                              About this video: {sourceDescription}
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          asChild
+                          variant="outline"
+                          size="sm"
+                          className="border-white/20 text-white hover:bg-white/10 gap-1.5 shrink-0"
+                        >
+                          <a href={data.url} target="_blank" rel="noopener noreferrer">
+                            <ArrowRightCircle className="w-4 h-4" />
+                            Open original
+                          </a>
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })()}
+            </motion.div>
+          )}
+
           {/* Content Summary Block */}
           {res.contentSummary && (
             <motion.div variants={itemVariants}>
@@ -1323,6 +1459,9 @@ export default function Result() {
                   const socialVideoFrames = (
                     (res as { socialVideoFrames?: SocialVideoFrame[] | null }).socialVideoFrames ?? null
                   );
+                  const originalAudioUrl = (
+                    (res as { originalAudioUrl?: string | null }).originalAudioUrl ?? null
+                  );
                   const hasFramesAvailable =
                     Array.isArray(socialVideoFrames) && socialVideoFrames.length > 0;
                   // Strip standalone (drives the brain map clock itself) — only
@@ -1378,18 +1517,29 @@ export default function Result() {
                       />
                     )}
                     {hasFrameStrip && (
-                      <SocialVideoFrameStrip
-                        frames={socialVideoFrames!}
-                        durationSec={stripDuration}
-                        time={stripTime}
-                        playing={stripPlaying}
-                        onSeek={(t) => setStripTime(Math.max(0, Math.min(stripDuration, t)))}
-                        onPlayPauseToggle={() => {
-                          // Restart from 0 if we're at the end.
-                          if (!stripPlaying && stripTime >= stripDuration - 0.01) setStripTime(0);
-                          setStripPlaying((p) => !p);
-                        }}
-                      />
+                      <>
+                        <SocialVideoFrameStrip
+                          frames={socialVideoFrames!}
+                          durationSec={stripDuration}
+                          time={stripTime}
+                          playing={stripPlaying}
+                          onSeek={(t) => setStripTime(Math.max(0, Math.min(stripDuration, t)))}
+                          onPlayPauseToggle={() => {
+                            // Restart from 0 if we're at the end.
+                            if (!stripPlaying && stripTime >= stripDuration - 0.01) setStripTime(0);
+                            setStripPlaying((p) => !p);
+                          }}
+                        />
+                        {originalAudioUrl && (
+                          <audio
+                            ref={stripAudioRef}
+                            src={originalAudioUrl}
+                            preload="auto"
+                            className="hidden"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </>
                     )}
                     <CorticalBrainMap
                       regions={res.brainRegions}
@@ -1614,7 +1764,9 @@ export default function Result() {
                   {isAuthenticated && (
                     <div className="flex-shrink-0">
                       <Badge className="bg-white/5 text-muted-foreground border-white/10 gap-1">
-                        Improvements cost 2 credits · you have {creditsBalance}
+                        {isUnlimitedCredits
+                          ? "Improvements cost 2 credits · you have Unlimited"
+                          : `Improvements cost 2 credits · you have ${creditsBalance}`}
                       </Badge>
                     </div>
                   )}
