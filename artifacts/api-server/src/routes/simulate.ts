@@ -598,6 +598,106 @@ function enrichAndSortVariants(
   return enriched.map(({ _sortKey: _k, ...v }, idx) => ({ ...v, rank: idx + 1 }));
 }
 
+// Keyword bag per MiroFish archetype. Used by the client-side persona-bias
+// fallback to compute affinity vs. the inferred target audience/platform/topic
+// /tone — MiroFish itself returns the same 20-archetype catalogue regardless
+// of the bias_personas_to_audience flag (verified 2026-04-19), so without this
+// pass the persona mix the user sees would not actually reflect targeting.
+const ARCHETYPE_KEYWORDS: Record<string, string[]> = {
+  "Tech Early Adopter": ["tech", "technology", "ai", "startup", "gadget", "developer", "saas", "software"],
+  "Gen-Z Creator": ["gen-z", "genz", "tiktok", "creator", "teen", "young", "youth", "viral"],
+  "Urban Professional": ["professional", "linkedin", "career", "b2b", "executive", "luxury", "consulting", "finance"],
+  "Skeptical Parent": ["family", "parent", "mom", "dad", "kids", "child", "school"],
+  "Gaming Streamer": ["gaming", "twitch", "esports", "stream", "console", "pc gaming"],
+  "Fashion Blogger": ["fashion", "style", "beauty", "instagram", "outfit", "makeup", "apparel"],
+  "Deal Hunter": ["deal", "discount", "sale", "budget", "coupon", "cheap", "value", "bargain"],
+  "College Student": ["student", "college", "campus", "university", "dorm", "study"],
+  "Fitness Enthusiast": ["fitness", "gym", "workout", "health", "yoga", "running", "athlete", "wellness"],
+  "Eco-Conscious Millennial": ["eco", "sustainable", "green", "climate", "plant", "ethical", "organic"],
+  "Small Business Owner": ["business", "entrepreneur", "sme", "shop", "owner", "smb", "main street"],
+  "Political Activist": ["politic", "activism", "protest", "social justice", "advocacy", "campaign"],
+  "Health Professional": ["medical", "doctor", "nurse", "clinic", "healthcare", "patient", "pharma"],
+  "Rural Traditionalist": ["rural", "farm", "traditional", "country", "heritage", "small town"],
+  "Food and Culture Writer": ["food", "recipe", "restaurant", "cuisine", "culture", "chef", "dining"],
+  "Crypto Native": ["crypto", "web3", "nft", "defi", "blockchain", "token", "wallet"],
+  "Sports Fan": ["sport", "football", "soccer", "basketball", "fan", "league", "team"],
+  "DIY Maker": ["diy", "maker", "craft", "build", "handmade", "hobby", "collector", "vintage", "mechanical", "watch", "woodwork"],
+  "Baby Boomer Executive": ["executive", "retire", "boomer", "luxury", "investment", "heritage", "estate", "premium", "aged 35", "aged 45", "aged 55"],
+  "Suburban Parent": ["suburban", "family", "parent", "minivan", "neighborhood", "school"],
+};
+
+const PLATFORM_AFFINITY: Record<string, string[]> = {
+  tiktok: ["Gen-Z Creator", "Gaming Streamer", "Fashion Blogger", "College Student"],
+  instagram: ["Fashion Blogger", "Gen-Z Creator", "Eco-Conscious Millennial", "Food and Culture Writer", "Fitness Enthusiast"],
+  youtube: ["Tech Early Adopter", "Gaming Streamer", "DIY Maker", "Fitness Enthusiast"],
+  linkedin: ["Urban Professional", "Small Business Owner", "Tech Early Adopter", "Baby Boomer Executive"],
+  twitter: ["Tech Early Adopter", "Political Activist", "Crypto Native", "Sports Fan"],
+  x: ["Tech Early Adopter", "Political Activist", "Crypto Native", "Sports Fan"],
+  facebook: ["Suburban Parent", "Skeptical Parent", "Baby Boomer Executive", "Rural Traditionalist"],
+  reddit: ["Tech Early Adopter", "Gaming Streamer", "DIY Maker", "Crypto Native"],
+  pinterest: ["Fashion Blogger", "Suburban Parent", "DIY Maker", "Food and Culture Writer"],
+  twitch: ["Gaming Streamer", "Gen-Z Creator", "Tech Early Adopter"],
+};
+
+type NormalizedPersona = {
+  name?: string;
+  age?: number;
+  archetype?: string;
+  platform?: string;
+  shareProb?: number;
+  reaction?: string;
+  audienceAffinity?: "high" | "medium" | "low";
+};
+
+export function applyClientSidePersonaBias<T extends NormalizedPersona>(
+  personas: T[],
+  audience: { audience?: string; platform?: string | null; topic?: string; tone?: string },
+): T[] {
+  const tokens = [audience.audience, audience.platform, audience.topic, audience.tone]
+    .map((s) => (s ?? "").toLowerCase())
+    .join(" ");
+  const platformKey = (audience.platform ?? "").toLowerCase().trim();
+  const platformBoosts = PLATFORM_AFFINITY[platformKey] ?? [];
+
+  // No targeting signal → return unchanged so we don't introduce ordering
+  // artefacts on unbiased runs.
+  if (!tokens.trim() && platformBoosts.length === 0) return personas;
+
+  const scored = personas.map((p) => {
+    const archetype = p.archetype ?? "";
+    const keywords = ARCHETYPE_KEYWORDS[archetype] ?? [];
+    let kwHits = 0;
+    for (const kw of keywords) {
+      if (tokens.includes(kw)) kwHits += 1;
+    }
+    const platformBoost = platformBoosts.includes(archetype) ? 1 : 0;
+    const score = kwHits + platformBoost;
+    return { p, score };
+  });
+
+  const maxScore = scored.reduce((m, s) => Math.max(m, s.score), 0);
+  const biased = scored.map(({ p, score }) => {
+    const norm = maxScore > 0 ? score / maxScore : 0;
+    // Multiplier in [0.6, 1.4] — 40% boost for a perfect-affinity persona,
+    // 40% damping for a no-signal persona. Keeps within (0,1] for shareProb.
+    const mult = 0.6 + 0.8 * norm;
+    const baseShare = Number(p.shareProb ?? 0.4);
+    const newShare = Math.min(1, Math.max(0, Math.round(baseShare * mult * 100) / 100));
+    const tier: NormalizedPersona["audienceAffinity"] =
+      score >= 2 ? "high" : score === 1 ? "medium" : "low";
+    return { ...p, shareProb: newShare, audienceAffinity: tier, _score: score };
+  });
+
+  // Re-rank: high-affinity surfaces first (so the gallery the user sees
+  // visibly shifts), then by shareProb desc as a stable tiebreaker.
+  biased.sort((a, b) => {
+    if (b._score !== a._score) return b._score - a._score;
+    return Number(b.shareProb ?? 0) - Number(a.shareProb ?? 0);
+  });
+
+  return biased.map(({ _score: _s, ...rest }) => rest as T);
+}
+
 async function runSimulationPipeline(
   simulationId: string,
   uploadId: string,
@@ -1261,8 +1361,10 @@ async function callModalServices(
   function pickRandom<T>(arr: T[], seed: number): T {
     return arr[Math.abs(seed) % arr.length];
   }
-  const swarmPersonas = rawPersonas.map((p, i) => {
-    if (p.name && p.shareProb !== undefined) return p;
+  const normalizedPersonas = rawPersonas.map((p, i) => {
+    if (p.name && p.shareProb !== undefined) {
+      return { ...p, archetype: p.archetype ?? p.persona ?? "Social User" };
+    }
     const sentiment = p.sentiment ?? "neutral";
     const reactionPool = sentimentReactions[sentiment] ?? sentimentReactions.neutral;
     const archetype = p.persona ?? "Social User";
@@ -1270,9 +1372,23 @@ async function callModalServices(
       name: `Agent-${String(i + 1).padStart(3, "0")}`,
       age: ARCHETYPE_AGES[archetype] ?? 30,
       archetype,
+      platform: p.platform,
       shareProb: Number(p.share_probability ?? 0.4),
       reaction: pickRandom(reactionPool, i * 7 + 3),
     };
+  });
+  // Client-side persona-bias fallback. Verified against the live MiroFish
+  // endpoint on 2026-04-19 (see .local/mirofish-bias-verification.json):
+  // bias_personas_to_audience + target_* fields don't change MiroFish's
+  // archetype catalogue (still 1-of-each across 20 fixed archetypes), only
+  // jitters platforms/sentiments. So when the upstream caller has expressed
+  // an audience, we re-rank surfaced personas and reweight shareProb so the
+  // averages and the order the user sees actually reflect that audience.
+  const swarmPersonas = applyClientSidePersonaBias(normalizedPersonas, {
+    audience: inferredAudience,
+    platform: inferredPlatform,
+    topic: inferredTopic,
+    tone: inferredTone,
   });
   const avgShareProb =
     swarmPersonas.reduce((s, p) => s + Number((p as { shareProb: number }).shareProb ?? 0.4), 0) /
