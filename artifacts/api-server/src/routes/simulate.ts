@@ -16,6 +16,7 @@ import { ObjectStorageService, objectStorageClient, buildStoragePlaybackUrl } fr
 import { validatePublicUrl } from "../lib/urlValidator";
 import { rateLimit } from "../middlewares/rateLimit";
 import { scrapeBusinessContext } from "../lib/urlScraper";
+import { fetchSourceMetadata, type SourceMetadata } from "../lib/sourceMetadata";
 import {
   SOCIAL_VIDEO_MAX_BYTES,
   isSupportedSocialVideoUrl,
@@ -724,12 +725,24 @@ async function runSimulationPipeline(
     const contentUrl = up?.url ?? null;
 
     let businessContext: string | null = null;
+    let sourceMetadata: SourceMetadata | null = null;
     if (contentUrl) {
-      try {
-        const scraped = await scrapeBusinessContext(contentUrl);
-        businessContext = scraped.businessSummary || `Source URL: ${contentUrl}`;
-      } catch {
+      // Run business-context scraping and source-metadata lookup in parallel —
+      // they hit the same URL but extract different signals (free-text business
+      // summary vs. structured oEmbed/OG title+author+thumbnail) and neither
+      // should block the other.
+      const [businessResult, metadataResult] = await Promise.allSettled([
+        scrapeBusinessContext(contentUrl),
+        fetchSourceMetadata(contentUrl),
+      ]);
+      if (businessResult.status === "fulfilled") {
+        businessContext =
+          businessResult.value.businessSummary || `Source URL: ${contentUrl}`;
+      } else {
         businessContext = `Source URL: ${contentUrl}`;
+      }
+      if (metadataResult.status === "fulfilled") {
+        sourceMetadata = metadataResult.value;
       }
     }
 
@@ -779,6 +792,7 @@ async function runSimulationPipeline(
       ...result,
       inferenceMode,
       businessContext: businessContext ?? undefined,
+      sourceMetadata: sourceMetadata ?? undefined,
       contentVariants: enrichAndSortVariants(rawVariants, baseScore, brainRegions, goal),
       optimizationGoal: goal,
     };

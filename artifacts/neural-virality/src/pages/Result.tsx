@@ -1219,7 +1219,12 @@ export default function Result() {
               {(() => {
                 const sourcePlatform =
                   res.contentSummary?.platform ?? inferPlatformFromUrl(data.url);
-                const sourceTitle = sourceTitleFromUrl(data.url);
+                // Prefer the real post title from oEmbed/OpenGraph metadata
+                // when the backend was able to resolve it; fall back to the
+                // URL-slug heuristic only when no richer signal is available.
+                const sourceMetadata = res.sourceMetadata;
+                const sourceTitle =
+                  sourceMetadata?.title?.trim() || sourceTitleFromUrl(data.url);
                 // Short "About this video" line — prefers the TRIBE-extracted
                 // topic, falls back to a generic descriptor so the row never
                 // collapses into just a URL slug.
@@ -1229,14 +1234,40 @@ export default function Result() {
                     ? `Original ${sourcePlatform} post`
                     : "Original post from the open web");
                 const PlatformIcon = platformIconFor(sourcePlatform);
+                const authorHandle = sourceMetadata?.author?.trim() || null;
+                const authorUrl = sourceMetadata?.authorUrl?.trim() || null;
+                const thumbnailUrl = sourceMetadata?.thumbnailUrl?.trim() || null;
                 return (
                   <Card className="border-white/10 bg-white/5">
                     <CardContent className="p-4 sm:p-5">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-primary/20 to-accent/20 border border-white/10 flex items-center justify-center shrink-0">
-                            <PlatformIcon className="w-5 h-5 text-primary" />
-                          </div>
+                          {thumbnailUrl ? (
+                            // Real post thumbnail when oEmbed/OG provided one
+                            // — `referrerPolicy=no-referrer` so platforms that
+                            // hot-link-block (e.g. Instagram) still serve it.
+                            <div className="w-16 h-16 rounded-lg overflow-hidden border border-white/10 bg-white/5 shrink-0 relative">
+                              <img
+                                src={thumbnailUrl}
+                                alt={sourceTitle}
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                className="w-full h-full object-cover"
+                                onError={(e) => {
+                                  // If the thumbnail fails to load, hide it
+                                  // so the row doesn't render a broken image.
+                                  (e.currentTarget.parentElement as HTMLElement | null)?.style.setProperty("display", "none");
+                                }}
+                              />
+                              <div className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded bg-black/70 backdrop-blur-sm flex items-center justify-center">
+                                <PlatformIcon className="w-3 h-3 text-white" />
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-primary/20 to-accent/20 border border-white/10 flex items-center justify-center shrink-0">
+                              <PlatformIcon className="w-5 h-5 text-primary" />
+                            </div>
+                          )}
                           <div className="min-w-0 flex-1">
                             <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">
                               Original Source · {sourcePlatform ?? "Web"}
@@ -1244,6 +1275,22 @@ export default function Result() {
                             <p className="text-sm font-semibold text-white truncate" title={sourceTitle}>
                               {sourceTitle}
                             </p>
+                            {authorHandle && (
+                              <p className="text-xs text-primary/90 mt-0.5 truncate" title={authorHandle}>
+                                {authorUrl ? (
+                                  <a
+                                    href={authorUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="hover:underline"
+                                  >
+                                    by {authorHandle}
+                                  </a>
+                                ) : (
+                                  <>by {authorHandle}</>
+                                )}
+                              </p>
+                            )}
                             <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2" title={sourceDescription}>
                               About this video: {sourceDescription}
                             </p>
